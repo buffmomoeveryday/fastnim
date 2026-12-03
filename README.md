@@ -762,6 +762,56 @@ Server-side Karax rendering produces static markup only; event handlers do
 not survive. For interactive pages, build the Karax app for the browser and
 serve the bundle with `serveStatic` instead.
 
+### Swappable template backends
+
+Install the native Django Template Language backend to render template files
+from a configured search directory. Context values are passed as a JSON
+object, and variables are HTML-escaped by default:
+
+```nim
+import fastnim
+
+let app = initFastNim()
+app.installPlugin(templatePlugin(directories = @["templates"]))
+
+app.get("/users/{name}"):
+  render(request, "user.html", %*{"name": request.pathParam("name")})
+```
+
+See [`examples/templates.nim`](examples/templates.nim) for a runnable sample.
+
+The backend supports variable lookup, common filters, `if`/`for` (including
+`empty`), `include`, and `extends`/`block`. Use a different backend for a
+different template engine, or install several aliases and select one with
+``render(..., `using` = "alias")``. Backend plugins are created with
+`templateBackendPlugin(alias, renderer, directories, isDefault)`; the renderer
+receives the template name, JSON context, and configured search directories.
+For compile-time field checking, pass a typed Nim object to `renderTyped` and
+enable `staticInclude`:
+
+```nim
+type
+  User = object
+    name, email: string
+  UserPage = object
+    user: User
+
+app.installPlugin(templatePlugin(directories = @["templates"], staticInclude = true))
+app.get("/users"):
+  let page = UserPage(user: User(name: "Ada", email: "ada@example.test"))
+  renderTyped(request, "user.html", page)
+```
+
+An unknown field such as `user.email` fails compilation. Ordinary `render`
+accepts `JsonNode` and raises at runtime when a referenced path is missing.
+`renderTyped` requires embedded templates; disk-loaded templates use ordinary
+runtime validation.
+The built-in backend reads configured directories when the plugin is installed,
+so restart the app after changing disk-loaded templates. For templates baked
+into the executable, use `templatePlugin(directories = @["templates"], staticInclude = true)`.
+The directory must exist at compile time; changes are
+picked up when the app is recompiled.
+
 ## Static files
 
 Serve a directory at a URL prefix with `serveStatic`, or one file with
