@@ -1,6 +1,6 @@
 # Package
 
-version = "1.2.0"
+version = "1.3.0"
 author = "Siddhartha Khanal"
 description = "A small FastNim API-inspired web framework for Chronos"
 license = "MIT"
