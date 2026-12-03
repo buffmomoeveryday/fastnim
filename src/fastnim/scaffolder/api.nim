@@ -37,6 +37,9 @@ task makemigrations, "Generate migrations from the current models":
 
 task migrate, "Apply pending database migrations":
   exec "fastnim migrate"
+
+task seed, "Run database seeders":
+  exec "fastnim seed"
 """
 
 proc settingsSource(name: string): string =
@@ -62,12 +65,24 @@ import fastnim/orm
 import settings
 import models/index
 import migrations/all
+import seeders/all as project_seeders
 
 when isMainModule:
   quit runCli(
     defaultDbPath = databasePath,
     defaultMigrationsDir = migrationsDir,
+    seeders = project_seeders.seeders(),
   )
+"""
+
+proc seedersSource(): string =
+  """## Project seeders. Add seeder actions here and return them in order.
+
+import fastnim/orm
+
+proc seeders*(): seq[Seeder] =
+  ## Returns the seeders available to `fastnim seed`.
+  @[]
 """
 
 proc modelSource(): string =
@@ -211,12 +226,14 @@ nimble run
 
 `makemigrations` only writes migration modules. The server never applies them
 automatically; run `nimble migrate` during deployment before starting it.
+Add async seeders to `src/seeders/all.nim` and run them with `nimble seed`.
 
 - Settings: `src/settings.nim`
 - Models: `src/models/`
 - Routers: `src/routers/`
 - Services: `src/services/`
 - Migrations: `src/migrations/`
+- Seeders: `src/seeders/`
 """ & authDocs
 
 proc scaffoldStructuredProject*(dir, name: string, auth = false, ssr = false) =
@@ -229,6 +246,7 @@ proc scaffoldStructuredProject*(dir, name: string, auth = false, ssr = false) =
   writeApiFile(
     dir / "src" / "migrations" / "all.nim", "## Compiled migrations.\n\ndiscard\n"
   )
+  writeApiFile(dir / "src" / "seeders" / "all.nim", seedersSource())
   writeApiFile(dir / "src" / "models" / "author.nim", modelSource())
   writeApiFile(dir / "src" / "models" / "index.nim", modelIndexSource())
   createDir(dir / "src" / "services")

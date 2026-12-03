@@ -17,6 +17,7 @@ import std/[options, times]
 import chronos
 import
   fastnim/orm/[uuids, values, fields, sqlite, queryset, dsl, migrations, cli, outcome]
+import fastnim/orm/seeders
 import fastnim/shortcuts
 import jsony except toJson
 # Generic async procs (`all`, `save`, ...) are instantiated in user modules,
@@ -24,7 +25,7 @@ import jsony except toJson
 # from std/times because its duration helpers clash with Chronos'.
 export options, chronos
 export times.Time
-export uuids, values, fields, sqlite, queryset, dsl, migrations, cli, outcome
+export uuids, values, fields, sqlite, queryset, dsl, migrations, cli, outcome, seeders
 export shortcuts
 export jsony except toJson
 

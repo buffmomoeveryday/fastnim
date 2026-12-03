@@ -45,6 +45,33 @@ Requires Nim 2.2, Chronos 4.4, `db_connector`, and the system SQLite library
 `import fastnim/orm` also re-exports Chronos, `std/options` and `times.Time`. Use
 Chronos only: do not mix it with `std/asyncdispatch`.
 
+## Seeders
+
+Seeders are ordinary async Nim procedures collected in a sequence. They receive
+the database explicitly and run in order. A project can use any data-generation
+library it wants; Faker is optional and is not a FastNim dependency.
+
+```nim
+import fastnim/orm
+import faker # optional project dependency: nimble install faker
+import ../models/author
+
+proc seedAuthors(db: Database) {.async.} =
+  let fake = newFaker("en_US")
+  for _ in 0 ..< 10:
+    await Author(name: fake.name()).save(db)
+
+proc seeders*(): seq[Seeder] =
+  @[seeder("authors", seedAuthors)]
+```
+
+Put the registry in `src/seeders/all.nim`, which generated projects import from
+`src/manage.nim`. Run every registered seeder with `fastnim seed`, or one by
+name with `fastnim seed authors` (also available as `nimble seed`). Seeders run
+in the order returned by `seeders()`; an error stops the run and is reported by
+the CLI. Seeders do not implicitly clear existing rows, so make their inserts
+safe to repeat or reset the database intentionally before running them.
+
 ## Models
 
 `model` declares a `ref object` type plus compile-time metadata used for SQL,

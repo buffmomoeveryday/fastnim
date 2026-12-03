@@ -13,7 +13,7 @@
 
 import std/[parseopt, os, options, strutils]
 import chronos
-import ./[fields, sqlite, migrations]
+import ./[fields, sqlite, migrations, seeders]
 
 const usage = """
 Usage: fastorm <command> [options]
@@ -23,25 +23,28 @@ Commands:
   migrate          Apply pending migrations compiled into this program
   showmigrations   List compiled migrations and whether they are applied
   sqlmigrate NAME  Print the SQL of a compiled migration
+  seed [NAME]      Run project seeders, optionally one named seeder
 
 Options:
   --db:PATH        Override the configured SQLite database
   --dir:PATH       Override the configured migrations directory
   --name:NAME      Name for the new migration (makemigrations)
   --empty          Write an empty migration to edit by hand (makemigrations)
+  --seeder:NAME    Run only the named seeder (seed)
 """
 
 proc runCli*(
     args: seq[string] = commandLineParams(),
     defaultDbPath = getEnv("FASTORM_DB", "db.sqlite3"),
     defaultMigrationsDir = "migrations",
+    seeders: seq[Seeder] = @[],
 ): int =
   ## Runs a FastORM command and returns the process exit code.
   ##
   ## Generated projects pass the database and migrations paths from their
   ## ``settings.nim``; explicit ``--db`` and ``--dir`` flags still override
   ## those defaults.
-  var command, target, name: string
+  var command, target, name, seederName: string
   var dbPath = defaultDbPath
   var dir = defaultMigrationsDir
   var empty = false
@@ -61,6 +64,8 @@ proc runCli*(
         dir = val
       of "name":
         name = val
+      of "seeder":
+        seederName = val
       of "empty":
         empty = true
       of "help", "h":
@@ -108,6 +113,23 @@ proc runCli*(
           return 0
       stderr.writeLine "no migration named " & target
       return 1
+    of "seed":
+      if target.len > 0 and seederName.len > 0:
+        stderr.writeLine "choose a seeder with either a positional name or --seeder, not both"
+        return 2
+      if seederName.len > 0:
+        target = seederName
+      if seeders.len == 0:
+        stderr.writeLine "no project seeders are registered; add them to src/seeders/all.nim"
+        return 1
+      let db = waitFor openDatabase(dbPath, setDefault = false)
+      var completed: seq[string]
+      try:
+        completed = waitFor runSeeders(db, seeders, target)
+      finally:
+        waitFor db.close()
+      for item in completed:
+        echo "Seeded ", item
     of "":
       echo usage
       return 2

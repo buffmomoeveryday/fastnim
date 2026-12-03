@@ -22,13 +22,14 @@ const
     ## Project templates accepted by ``fastnim init``.
   Frontends* = ["svelte", "react"] ## Client frameworks accepted by ``--frontend``.
   DefaultTemplate = "api"
-  ProjectCommands = ["makemigrations", "migrate", "showmigrations", "sqlmigrate"]
+  ProjectCommands = ["makemigrations", "migrate", "showmigrations", "sqlmigrate", "seed"]
   CliUsage = """Usage:
   $command init [name] [options]
   $command makemigrations [options]
   $command migrate [options]
   $command showmigrations [options]
   $command sqlmigrate NAME [options]
+  $command seed [NAME] [options]
   $command --version
 $doc
 Options:
