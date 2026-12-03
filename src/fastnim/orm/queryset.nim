@@ -541,6 +541,11 @@ proc aggregateFloat*(
 proc coerce*[T](t: typedesc[T], v: T): DbValue =
   toDbValue(v)
 
+proc coerce*[T: enum](t: typedesc[T], v: string): DbValue =
+  ## Enum-backed choice fields store `$enum` text, so string query inputs can
+  ## be compared directly without parsing or rejecting unknown values.
+  toDbValue(v)
+
 proc coerce*[T](t: typedesc[Option[T]], v: T): DbValue =
   toDbValue(v)
 
@@ -568,6 +573,32 @@ proc orPredicate*(ps: openArray[Predicate]): Predicate =
     result.params.add p.params
   result.sql = parts.join(" OR ")
 
+const m2mRootMarker = "\x02"
+
+proc manyToManyPredicate*(relation: ManyToManyDef, p: Predicate, reverse = false): Predicate =
+  ## Applies a related-model predicate through a declared many-to-many table.
+  ## Correlated EXISTS avoids duplicate root rows when several related records
+  ## satisfy the condition.
+  let j = "m2m_j"
+  let t = "m2m_t"
+  let (relatedTable, ownerKey, rootRelationColumn, relatedRelationColumn,
+       relatedKey) =
+    if reverse:
+      (relation.ownerTable, relation.targetKeyColumn, relation.targetColumn,
+       relation.ownerColumn, relation.ownerKeyColumn)
+    else:
+      (relation.targetTable, relation.ownerKeyColumn, relation.ownerColumn,
+       relation.targetColumn, relation.targetKeyColumn)
+  var inner = p.sql.replace("\"t0\".", quoteIdent(t) & ".")
+  result.sql = "EXISTS (SELECT 1 FROM " & quoteIdent(relation.table) & " AS " &
+    quoteIdent(j) & " JOIN " & quoteIdent(relatedTable) & " AS " & quoteIdent(t) &
+    " ON " & quoteIdent(j) & "." & quoteIdent(relatedRelationColumn) & " = " &
+    quoteIdent(t) & "." & quoteIdent(relatedKey) & " WHERE " & quoteIdent(j) &
+    "." & quoteIdent(rootRelationColumn) & " = " & m2mRootMarker & "." &
+    quoteIdent(ownerKey) &
+    " AND (" & inner & "))"
+  result.params = p.params
+
 const relMarker = '\x01'
   ## Marks a column that belongs to a relation path rather than the root
   ## table. A Predicate's `sql` is built before the query set's joins are
@@ -588,19 +619,21 @@ proc refCol(col, path: string): string =
 proc resolveRelMarkers(
     sql: string, aliasOf: Table[string, string]
 ): string {.raises: [QueryError].} =
-  if relMarker notin sql:
-    return sql
-  let parts = sql.split(relMarker)
-  for i in 0 ..< parts.len:
-    if i mod 2 == 0:
-      result.add parts[i]
-    else:
-      try:
-        result.add quoteIdent(aliasOf[parts[i]])
-      except KeyError:
-        raise newException(
-          QueryError, "fastorm: internal error resolving relation '" & parts[i] & "'"
-        )
+  if relMarker in sql:
+    let parts = sql.split(relMarker)
+    for i in 0 ..< parts.len:
+      if i mod 2 == 0:
+        result.add parts[i]
+      else:
+        try:
+          result.add quoteIdent(aliasOf[parts[i]])
+        except KeyError:
+          raise newException(
+            QueryError, "fastorm: internal error resolving relation '" & parts[i] & "'"
+          )
+  else:
+    result = sql
+  result = result.replace(m2mRootMarker, quoteIdent(rootAlias))
 
 proc eqPredicate*(col: string, v: DbValue, negate = false, path = ""): Predicate =
   let c = refCol(col, path)
@@ -1248,7 +1281,8 @@ proc delete*[T](qs: QuerySet[T]): Future[int] {.async.} =
   let meta = modelMeta(T)
   var params: seq[DbValue]
   if qs.relPaths.len == 0:
-    let sql = "DELETE FROM " & meta.fromClause & qs.whereClause(params)
+    let where = qs.whereClause(params).replace(m2mRootMarker, quoteIdent(rootAlias))
+    let sql = "DELETE FROM " & meta.fromClause & where
     qs.traceQuery(sql, params)
     return int((await resolveDb(qs.db).execute(sql, params)).changes)
   let (fromSql, _, aliasOf) = joinedFrom(meta, qs.relPaths)
@@ -1277,10 +1311,9 @@ proc updateImpl*[T](
     setParams.add s.params
   if qs.relPaths.len == 0:
     var params = setParams
+    let where = qs.whereClause(params).replace(m2mRootMarker, quoteIdent(rootAlias))
     let sql =
-      "UPDATE " & meta.fromClause & " SET " & assigns.join(", ") & qs.whereClause(
-        params
-      )
+      "UPDATE " & meta.fromClause & " SET " & assigns.join(", ") & where
     qs.traceQuery(sql, params)
     return int((await resolveDb(qs.db).execute(sql, params)).changes)
   var whereParams: seq[DbValue]

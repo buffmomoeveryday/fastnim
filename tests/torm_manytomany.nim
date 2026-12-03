@@ -1,4 +1,4 @@
-import std/[os, sequtils, tempfiles]
+import std/[os, sequtils, strutils, tempfiles]
 import chronos/unittest2/asynctests
 import fastnim/orm
 
@@ -6,11 +6,17 @@ model Author:
   name:
     CharField(maxLength: 80)
 
+model Category:
+  slug:
+    SlugField()
+
 model Book:
   title:
     CharField(maxLength: 200)
   authors:
     ManyToManyField(Author, relatedName: "books")
+  categories:
+    ManyToManyField(Category)
 
 model UuidBase {.abstract.}:
   id:
@@ -97,6 +103,51 @@ suite "many-to-many fields":
     check not (await book.authors.contains(ada))
     check (await book.authors.clear()) == 1
     check (await book.authors.count()) == 0
+    await cleanup(db, dir)
+
+  asyncTest "filters through many-to-many relations in both directions":
+    let (db, dir) = await freshDb()
+    let book = Book(title: "Nim in Action")
+    let other = Book(title: "SQLite Guide")
+    let ada = Author(name: "Ada Lovelace")
+    let grace = Author(name: "Grace Hopper")
+    let programming = Category(slug: "programming")
+    let databases = Category(slug: "databases")
+    await book.save()
+    await other.save()
+    await ada.save()
+    await grace.save()
+    await programming.save()
+    await databases.save()
+    await book.authors.add(ada, grace)
+    await other.authors.add(grace)
+    await book.categories.add(programming)
+    await other.categories.add(databases)
+
+    let byAuthor = await Book.objects.filter(authors.name.icontains = "ada").all()
+    check byAuthor.mapIt(it.title) == @["Nim in Action"]
+    let byBook = await Author.objects.filter(books.title.icontains = "nim").all()
+    check byBook.mapIt(it.name) == @["Ada Lovelace", "Grace Hopper"]
+    let orSearch = await Book.objects.filter(
+      title.icontains == "sqlite" or authors.name.icontains == "ada"
+    ).all()
+    check orSearch.len == 2
+    let noMatch = await Book.objects.filter(authors.name = "Nobody").all()
+    check noMatch.len == 0
+    let byCategory = await Book.objects.filter(categories.slug = "programming").all()
+    check byCategory.mapIt(it.title) == @["Nim in Action"]
+
+    var params: seq[DbValue]
+    let sql = Book.objects.filter(authors.name.icontains = "ada").selectSql(params)
+    check "EXISTS" in sql
+    check "book_authors" in sql
+    check "author" in sql
+    check params.len == 1
+    check params[0].s == "%ada%"
+    check (await Book.objects.filter(categories.slug = "programming").update(
+      title = "Nim for Action"
+    )) == 1
+    check (await Book.objects.filter(categories.slug = "databases").delete()) == 1
     await cleanup(db, dir)
 
   asyncTest "junction rows cascade when either model is deleted":

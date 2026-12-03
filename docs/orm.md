@@ -570,6 +570,8 @@ Article.filter(any(title = "A", title = "B"), published = true)
 Article.filter(all(published = true, views > 10) or featured = true)
 Article.filter(author.name = "Ada")           # chase through a foreign key
 Article.filter(author.publisher.name.icontains = "orbit")
+Article.filter(tags.name.icontains = "nim")        # many-to-many
+Tag.filter(articles.title.icontains = "guide")     # reverse many-to-many
 ```
 
 Arguments of one `filter` call are combined with AND. `or` / `any(...)`
@@ -581,12 +583,13 @@ letters.
 
 ### Filtering through relations
 
-A dotted field path walks one or more forward foreign keys before applying a
-condition to the related model's field, e.g. `author.name = "Ada"` or
-`author.publisher.name.icontains = "orbit"`. Lookups, comparison operators,
-and `or`/`any`/`all` all work the same way as on the model's own fields.
-Only forward (foreign-key) relations can be chased, not reverse ones — same
-restriction as `selectRelated`.
+A dotted field path walks forward foreign keys, e.g. `author.name = "Ada"`,
+and declared many-to-many relations in either direction, e.g.
+`tags.name.icontains = "nim"` or `articles.title = "Guide"`. Related field
+lookups work like filters on the model's own fields. Many-to-many conditions
+use a correlated `EXISTS` query, so multiple matching related rows do not
+duplicate the root model in results. `selectRelated` remains limited to
+forward foreign keys; use `prefetchRelated` to load many-to-many objects.
 
 ```nim
 let ada = await Article.filter(author.name = "Ada").first()
@@ -594,11 +597,37 @@ await Article.filter(author.name = "Ada").update(published = true)
 await Article.filter(author.name = "Grace").delete()
 ```
 
-Each relation used this way is joined once per query (not once per filter),
+Forward foreign-key paths are joined once per query (not once per filter),
 and — like `selectRelated` — that join also fills the relation cache, so
 `article.author()` on a result from such a query does not run another query.
-`update` and `delete` can't contain a `JOIN` in SQLite, so a relation-chasing
-filter on either runs as a subquery (`WHERE pk IN (SELECT ...)`) instead.
+Many-to-many paths use correlated `EXISTS` predicates and do not populate the
+relation cache. They also work with `update` and `delete`.
+
+Enum-backed choice fields store the enum member's text (for example,
+`statusPublished`). Filters can use either the enum value or that stored text:
+
+```nim
+Product.filter(status = statusPublished)
+Product.filter(status = "statusPublished")
+```
+
+String inputs are compared as supplied; an unknown member name simply matches
+no rows.
+
+Catalog-style filtering can combine ordinary fields and relation paths:
+
+```nim
+var books = Book.objects
+if query.search.isSome:
+  let term = query.search.get()
+  books = books.filter(
+    title.icontains == term or
+    isbn.icontains == term or
+    authors.name.icontains == term
+  )
+if query.category.isSome:
+  books = books.filter(categories.slug = query.category.get())
+```
 
 ### Eager loading
 

@@ -1,4 +1,4 @@
-# expect: lookup `icontains` needs a CharField or TextField
+# expect: lookup `icontains` needs a CharField, TextField or FileField
 import fastnim/orm
 model User:
   age:
