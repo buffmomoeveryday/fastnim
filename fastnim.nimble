@@ -37,6 +37,7 @@ task docs, "Generate HTML API documentation with nim doc":
     "src/fastnim/plugins/auth/session.nim", "src/fastnim/plugins/s3.nim",
     "src/fastnim/plugins/openapi.nim", "src/fastnim/plugins/mqtt.nim",
     "src/fastnim/plugins/grpc.nim", "src/fastnim/plugins/htmx.nim",
+    "src/fastnim/plugins/templates.nim",
     "src/fastnim/grpc/types.nim", "src/fastnim/grpc/protobuf.nim",
     "src/fastnim/grpc/schema.nim", "src/fastnim/mqtt/types.nim",
     "src/fastnim/mqtt/codec.nim", "src/fastnim/mqtt/topics.nim",
