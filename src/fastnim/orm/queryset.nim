@@ -48,6 +48,7 @@ type
     offsetN*: int
     forUpdate*: bool ## the rows must be read inside a transaction
     columns*: seq[string] ## selected SQL columns; empty means every field
+    debugSqlEnabled: bool ## print this query set's SQL when evaluated
 
   ManyToManyManager*[Owner, Target] = object
     ## Bound many-to-many relation returned by a generated model accessor.
@@ -204,6 +205,23 @@ proc initQuerySet*[T](): QuerySet[T] =
   ## Starts from the model's `Meta.ordering` when it declared one.
   mixin modelMeta
   QuerySet[T](limitN: -1, ordering: modelMeta(T).ordering)
+
+proc debugSql*[T](qs: QuerySet[T]): QuerySet[T] =
+  ## Returns a query set that prints generated SQL and bound parameters when
+  ## evaluated. The setting follows this query set through further operations.
+  result = qs
+  result.debugSqlEnabled = true
+
+template withSqlDebug*(qs: untyped): untyped =
+  ## Marks one query set for SQL output without changing the logging mode of
+  ## other asynchronous tasks.
+  debugSql(qs)
+
+proc traceQuery[T](qs: QuerySet[T], sql: string, params: seq[DbValue]) =
+  when not defined(fastormDebugSql):
+    if qs.debugSqlEnabled:
+      echo "[fastnim SQL] ", sql
+      echo "[fastnim SQL params] ", params
 
 proc initManyToManyManager*[Owner, Target](
     owner: Owner,
@@ -1099,6 +1117,7 @@ proc fetch[T](qs: QuerySet[T], limitOverride: int): Future[seq[T]] {.async.} =
         "run the query inside `atomic` and give it the handle, e.g. " & modelMeta(T).name &
         ".objects.withDb(tx).selectForUpdate()",
     )
+  qs.traceQuery(sql, params)
   let res = await db.query(sql, params)
   let meta = modelMeta(T)
   let selected = rootColumns(meta, qs.columns)
@@ -1165,6 +1184,7 @@ proc count*[T](qs: QuerySet[T]): Future[int] {.async.} =
     sql = "SELECT COUNT(*) FROM (SELECT 1 FROM " & source & " LIMIT ? OFFSET ?)"
     params.add toDbValue(qs.limitN)
     params.add toDbValue(qs.offsetN)
+  qs.traceQuery(sql, params)
   let res = await resolveDb(qs.db).query(sql, params)
   return int(res.rows[0][0].i)
 
@@ -1209,6 +1229,7 @@ proc aggregateImpl*[T](
   let sql =
     "SELECT " & expressions.join(", ") & " FROM (" & source & ") AS " &
     quoteIdent("aggregate_source")
+  qs.traceQuery(sql, params)
   let rows = (await resolveDb(qs.db).query(sql, params)).rows
   if rows.len != 1:
     raise newException(DatabaseError, "aggregate query returned no result row")
@@ -1228,6 +1249,7 @@ proc delete*[T](qs: QuerySet[T]): Future[int] {.async.} =
   var params: seq[DbValue]
   if qs.relPaths.len == 0:
     let sql = "DELETE FROM " & meta.fromClause & qs.whereClause(params)
+    qs.traceQuery(sql, params)
     return int((await resolveDb(qs.db).execute(sql, params)).changes)
   let (fromSql, _, aliasOf) = joinedFrom(meta, qs.relPaths)
   let whereSql = resolveRelMarkers(qs.whereClause(params), aliasOf)
@@ -1235,6 +1257,7 @@ proc delete*[T](qs: QuerySet[T]): Future[int] {.async.} =
     "DELETE FROM " & quoteIdent(meta.table) & " WHERE " & quoteIdent(
       meta.pkField.column
     ) & " IN (SELECT " & qcol(meta.pkField.column) & " FROM " & fromSql & whereSql & ")"
+  qs.traceQuery(sql, params)
   return int((await resolveDb(qs.db).execute(sql, params)).changes)
 
 proc updateImpl*[T](
@@ -1258,6 +1281,7 @@ proc updateImpl*[T](
       "UPDATE " & meta.fromClause & " SET " & assigns.join(", ") & qs.whereClause(
         params
       )
+    qs.traceQuery(sql, params)
     return int((await resolveDb(qs.db).execute(sql, params)).changes)
   var whereParams: seq[DbValue]
   let (fromSql, _, aliasOf) = joinedFrom(meta, qs.relPaths)
@@ -1268,6 +1292,7 @@ proc updateImpl*[T](
     " FROM " & fromSql & whereSql & ")"
   var params = setParams
   params.add whereParams
+  qs.traceQuery(sql, params)
   return int((await resolveDb(qs.db).execute(sql, params)).changes)
 
 # -- instance persistence ----------------------------------------------------

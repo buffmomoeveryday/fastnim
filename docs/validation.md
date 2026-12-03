@@ -135,15 +135,16 @@ Query model rules:
 - sequences consume repeated names in URL order;
 - comma-separated values are not split.
 
-Supported query scalar types are `string`, `int`, `bool`, and enums.
+Supported query scalar types are `string`, `int`, floating-point types, `bool`,
+and enums.
 `Option[T]` and `seq[T]` wrap those scalar types. Boolean parsing is ASCII
 case-insensitive and accepts `true/false`, `1/0`, `yes/no`, `on/off`, and
 `y/n`. Enum values match their `$` representation exactly and are
 case-sensitive.
 
-Missing required query values and malformed integers, booleans, or enums
-return a structured `400`. Field constraints run after parsing and return
-`422` when they fail.
+Missing required query values and malformed integers, numbers, booleans, or
+enums return a structured `400`. Field constraints run after parsing and
+return `422` when they fail.
 
 For dynamic parameter names or custom control flow, use the lower-level
 extractors with a shared parsing result:

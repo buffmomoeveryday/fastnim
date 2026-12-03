@@ -394,6 +394,10 @@ proc submit(
           "transaction is open on " & db.path & ". Pass the `tx` handle " &
           "(`save(tx)`, `objects.withDb(tx)`) so it joins the transaction",
       )
+  when defined(fastormDebugSql):
+    for stmt in stmts:
+      echo "[fastnim SQL] ", stmt.sql
+      echo "[fastnim SQL params] ", stmt.params
   inc db.pool.ops
   await db.target.send(kind, stmts, savepoint)
 

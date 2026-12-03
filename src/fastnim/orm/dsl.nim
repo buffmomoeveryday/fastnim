@@ -1707,6 +1707,192 @@ macro filter*(qs: QuerySet, args: varargs[untyped]): untyped =
     result = newCall(bindSym"addPredicate", result, parseCond(spec, a, paths))
   result = withRelPaths(result, paths)
 
+proc filterSetEntryName(entry: NimNode): NimNode {.compileTime.} =
+  if entry.kind in {nnkCall, nnkCommand} and entry.len > 0:
+    return entry[0]
+  if entry.kind == nnkExprColonExpr:
+    return entry[0]
+  nil
+
+proc filterSetEntryValue(entry: NimNode): NimNode {.compileTime.} =
+  if entry.kind == nnkExprColonExpr:
+    return entry[1]
+  if entry.kind in {nnkCall, nnkCommand} and entry.len == 2:
+    let value = entry[1]
+    if value.kind == nnkStmtList and value.len == 1:
+      return value[0]
+    return value
+  entry
+
+proc filterSetOption(optionBlock: NimNode, name: string): NimNode {.compileTime.} =
+  for option in optionBlock:
+    let key = filterSetEntryName(option)
+    if not key.isNil and key.eqIdent(name):
+      return filterSetEntryValue(option)
+  nil
+
+macro filterSet*(filterSetName, modelName, declarations: untyped): untyped =
+  ## Declares an explicitly typed mapping from optional query fields to model
+  ## filters. A bare query field maps to a same-named model field with exact
+  ## matching; nested blocks can
+  ## override the target field or lookup, add a multi-field search, or provide
+  ## a custom procedure.
+  ##
+  ## ```nim
+  ## filterSet(BookFilters, Book):
+  ##   query: BooksQuery
+  ##   category:
+  ##     field: category.slug
+  ##   search:
+  ##     fields: ["title", "isbn", "author.name"]
+  ##     lookup: icontains
+  ## ```
+  if filterSetName.kind != nnkIdent or modelName.kind != nnkIdent:
+    error("fastorm: filter set and model names must be identifiers", filterSetName)
+  let modelKey = $modelName
+  if modelKey notin modelCache:
+    error("fastorm: unknown model `" & modelKey & "`", modelName)
+  let spec = readModel(modelKey)
+
+  var queryType: NimNode
+  var filterEntries: seq[NimNode]
+  for stmt in declarations:
+    let key = filterSetEntryName(stmt)
+    if not key.isNil and key.eqIdent("query"):
+      if not queryType.isNil:
+        error("fastorm: filter set declares `query` twice", stmt)
+      queryType = filterSetEntryValue(stmt)
+    else:
+      filterEntries.add stmt
+  if queryType.isNil:
+    error("fastorm: filter set needs `query: QueryParamsType`")
+  let resultName = ident"result"
+  let queryName = ident"queryParams"
+  var body = newStmtList()
+  body.add newAssignment(resultName, ident"qs")
+  var usedQueryFields = initHashSet[string]()
+  var relPaths: seq[string]
+
+  for declaration in filterEntries:
+    let declarationName =
+      if declaration.kind == nnkIdent:
+        declaration
+      else:
+        filterSetEntryName(declaration)
+    if declarationName.isNil or
+        (declaration.kind != nnkIdent and
+          (declaration.kind notin {nnkCall, nnkCommand} or declaration.len < 2 or
+            declaration[^1].kind != nnkStmtList)):
+      error("fastorm: each filter needs an indented block", declaration)
+    let queryField = $declarationName
+    if queryField in usedQueryFields:
+      error("fastorm: filter `" & queryField & "` is declared twice", declaration)
+    usedQueryFields.incl queryField
+    let options =
+      if declaration.kind == nnkIdent: newStmtList() else: declaration[^1]
+    var optionNames = initHashSet[string]()
+    for option in options:
+      let optionName = filterSetEntryName(option)
+      if optionName.isNil or $optionName notin ["field", "lookup", "fields", "custom"]:
+        error("fastorm: filter options are `field`, `lookup`, `fields`, or `custom`", option)
+      if $optionName in optionNames:
+        error("fastorm: filter option `" & $optionName & "` is declared twice", option)
+      optionNames.incl $optionName
+    let custom = filterSetOption(options, "custom")
+    let fieldsNode = filterSetOption(options, "fields")
+    let fieldNode = filterSetOption(options, "field")
+    let lookupNode = filterSetOption(options, "lookup")
+    var valueExpr = newCall(bindSym"get", newDotExpr(queryName, ident(queryField)))
+    var condition = newCall(bindSym"isSome", newDotExpr(queryName, ident(queryField)))
+    if custom != nil and (fieldsNode != nil or fieldNode != nil or lookupNode != nil):
+      error("fastorm: `custom` cannot be combined with field, fields, or lookup", declaration)
+    if fieldsNode != nil and (fieldNode != nil or custom != nil):
+      error("fastorm: `fields` search cannot be combined with field or custom", declaration)
+
+    var filterBody = newStmtList()
+    if custom != nil:
+      filterBody.add newAssignment(
+        resultName, newCall(custom, resultName, valueExpr)
+      )
+    elif fieldsNode != nil:
+      if fieldsNode.kind != nnkBracket or fieldsNode.len == 0:
+        error("fastorm: `fields` must be a non-empty list of model field paths", fieldsNode)
+      if lookupNode.isNil:
+        error("fastorm: multi-field search needs an explicit `lookup`", declaration)
+      var predicates = newNimNode(nnkBracket)
+      for field in fieldsNode:
+        var fieldPath: NimNode
+        if field.kind in {nnkStrLit, nnkRStrLit, nnkTripleStrLit}:
+          fieldPath = parseExpr(field.strVal)
+        else:
+          fieldPath = field
+        let (path, targetSpec, fieldIdx, _) =
+          resolveFieldPath(spec, flattenDots(fieldPath), allowLookup = false)
+        notePath(path, relPaths)
+        predicates.add buildPredicate(path, targetSpec, fieldIdx, lookupNode, valueExpr)
+      filterBody.add newAssignment(
+        resultName,
+        newCall(
+          bindSym"addPredicate",
+          resultName,
+          newCall(bindSym"orPredicate", predicates),
+        ),
+      )
+      condition = nnkInfix.newTree(
+        ident"and",
+        condition,
+        nnkInfix.newTree(ident">", newCall(bindSym"len", valueExpr), newLit(0)),
+      )
+    else:
+      let targetPath = if fieldNode.isNil: ident(queryField) else: fieldNode
+      let (path, targetSpec, fieldIdx, fieldLookup) =
+        resolveFieldPath(spec, flattenDots(targetPath), allowLookup = false)
+      notePath(path, relPaths)
+      let effectiveLookup = if lookupNode.isNil: fieldLookup else: lookupNode
+      filterBody.add newAssignment(
+        resultName,
+        newCall(
+          bindSym"addPredicate",
+          resultName,
+          buildPredicate(path, targetSpec, fieldIdx, effectiveLookup, valueExpr),
+        ),
+      )
+    body.add newTree(nnkIfStmt, newTree(nnkElifBranch, condition, filterBody))
+
+  for path in relPaths:
+    body.add newAssignment(
+      resultName, newCall(bindSym"addRelPath", resultName, newLit(path))
+    )
+  let setType = newTree(nnkPostfix, ident"*", filterSetName.copyNimTree)
+  let modelType = modelName.copyNimTree
+  let queryTypeCopy = queryType.copyNimTree
+  let markerType = quote do:
+    ## Marker type generated by `filterSet`; use `BookFilters.apply(...)`.
+    type `setType` = object
+  let procName = newTree(nnkPostfix, ident"*", ident"apply")
+  let formalParams = newTree(
+    nnkFormalParams,
+    newTree(nnkBracketExpr, ident"QuerySet", modelType),
+    newIdentDefs(
+      ident"filters", newTree(nnkBracketExpr, ident"typedesc", filterSetName.copyNimTree),
+      newEmptyNode(),
+    ),
+    newIdentDefs(
+      ident"qs", newTree(nnkBracketExpr, ident"QuerySet", modelType.copyNimTree),
+      newEmptyNode(),
+    ),
+    newIdentDefs(ident"queryParams", queryTypeCopy, newEmptyNode()),
+  )
+  let applyProc = newProc(procName, params = toSeq(formalParams.children), body = body)
+  result = newStmtList(
+    markerType,
+    newTree(
+      nnkCommentStmt,
+      newLit("Applies the declared optional filters to a query set."),
+    ),
+    applyProc,
+  )
+
 macro exclude*(qs: QuerySet, args: varargs[untyped]): untyped =
   ## Removes rows for which all the given conditions hold.
   let (_, spec) = querySetModel(qs)
