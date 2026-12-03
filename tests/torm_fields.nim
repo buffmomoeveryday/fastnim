@@ -120,6 +120,10 @@ suite "field types":
     check loaded.status == statusPublished
     let found = await Product.objects.filter(status = statusPublished).all()
     check found.len == 1
+    let foundByText = await Product.objects.filter(status = "statusPublished").all()
+    check foundByText.len == 1
+    let unknownStatus = await Product.objects.filter(status = "notAStatus").all()
+    check unknownStatus.len == 0
     let encoded = parseJson(loaded.serialize())
     check encoded["price"].getStr == "12.50"
     check encoded["extra"]["n"].getInt == 1

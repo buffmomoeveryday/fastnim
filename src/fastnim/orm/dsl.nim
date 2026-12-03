@@ -1604,6 +1604,57 @@ proc buildPredicate(
     lookupNode,
   )
 
+proc manyDefExpr(d: ManyToManyDef): NimNode {.compileTime.} =
+  result = newNimNode(nnkObjConstr)
+  result.add bindSym"ManyToManyDef"
+  for (name, value) in [
+    ("name", d.name), ("target", d.target), ("table", d.table),
+    ("ownerColumn", d.ownerColumn), ("targetColumn", d.targetColumn),
+    ("ownerTable", d.ownerTable), ("targetTable", d.targetTable),
+    ("ownerKeyColumn", d.ownerKeyColumn), ("targetKeyColumn", d.targetKeyColumn),
+    ("relatedName", d.relatedName),
+  ]:
+    result.add newTree(nnkExprColonExpr, ident(name), newLit(value))
+  result.add newTree(nnkExprColonExpr, ident"ownerKind", newLit(d.ownerKind))
+  result.add newTree(nnkExprColonExpr, ident"targetKind", newLit(d.targetKind))
+
+proc manyRelation(spec: ModelSpec, name: string): tuple[
+    found: bool, relation: ManyToManyDef, reverse: bool, target: ModelSpec
+] {.compileTime.} =
+  for f in spec.manyToMany:
+    if f.name == name:
+      return (true, resolvedMany(spec, f), false, readModel(f.target))
+  let cacheKey = spec.name & "." & name
+  if cacheKey in manyCache:
+    let owner = readModel(manyCache[cacheKey].strVal)
+    for f in owner.manyToMany:
+      if f.target == spec.name and manyReverseName(owner.name, f) == name:
+        return (true, resolvedMany(owner, f), true, owner)
+
+proc manyCond(
+    spec: ModelSpec, left: NimNode, value: NimNode, lookupOverride: NimNode
+): NimNode {.compileTime.} =
+  let parts = flattenDots(left)
+  if parts.len < 2 or parts[0].kind != nnkIdent:
+    return nil
+  let rel = manyRelation(spec, $parts[0])
+  if not rel.found:
+    return nil
+  let fieldParts = parts[1 .. ^1]
+  if fieldParts.len < 1 or fieldParts.len > 2:
+    error("fastorm: many-to-many filters need a related field, e.g. authors.name", left)
+  var lookup = lookupOverride
+  let fieldName = $fieldParts[0]
+  if fieldParts.len == 2:
+    lookup = fieldParts[1]
+  let fi = rel.target.fields.indexOf(fieldName)
+  if fi < 0:
+    error("fastorm: " & rel.target.name & " has no field `" & fieldName & "`", fieldParts[0])
+  let predicate = buildPredicate("", rel.target, fi, lookup, value)
+  result = newCall(
+    bindSym"manyToManyPredicate", manyDefExpr(rel.relation), predicate, newLit(rel.reverse)
+  )
+
 proc andPredicates*(ps: openArray[Predicate]): Predicate =
   if ps.len == 0:
     return Predicate(sql: "1")
@@ -1636,6 +1687,9 @@ proc notePath(path: string, paths: var seq[string]) =
 proc simpleCond(spec: ModelSpec, arg: NimNode, paths: var seq[string]): NimNode =
   case arg.kind
   of nnkExprEqExpr:
+    result = manyCond(spec, arg[0], arg[1], nil)
+    if result != nil:
+      return
     let (path, targetSpec, fieldIdx, lookup) =
       resolveFieldPath(spec, flattenDots(arg[0]))
     notePath(path, paths)
@@ -1653,6 +1707,10 @@ proc simpleCond(spec: ModelSpec, arg: NimNode, paths: var seq[string]): NimNode 
     }
     for (op, lookupName) in ops:
       if arg[0].eqIdent(op):
+        if op == "==":
+          result = manyCond(spec, arg[1], arg[2], nil)
+          if result != nil:
+            return
         let (path, targetSpec, fieldIdx, suffix) =
           resolveFieldPath(spec, flattenDots(arg[1]), allowLookup = op == "==")
         # `field.lookup == value` keeps the explicit lookup; every other
