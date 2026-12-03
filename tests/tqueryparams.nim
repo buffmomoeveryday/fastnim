@@ -28,6 +28,10 @@ type
   IdQuery = object
     ids {.jsonName: "id".}: seq[int]
 
+  FloatQuery = object
+    minPrice {.jsonName: "min_price".}: Option[float64]
+    values: seq[float32]
+
   WindowQuery = object
     start: int = 0
     finish: int = 10
@@ -65,6 +69,16 @@ proc testApp(): TestClient =
     json(%*{"value": queryParams.value})
   api.get("/ids", queryParams = IdQuery, responses = @[(200, void)]):
     json(%*{"ids": queryParams.ids})
+  api.get("/floats", queryParams = FloatQuery, responses = @[(200, void)]):
+    json(
+      %*{
+        "min_price": (
+          if queryParams.minPrice.isSome: %queryParams.minPrice.get()
+          else: newJNull()
+        ),
+        "values": queryParams.values,
+      }
+    )
   api.get(
     "/window",
     queryParams = WindowQuery,
@@ -112,6 +126,18 @@ suite "Typed query parameters":
     let empty = testApp().get("/search?category=books&sort=name&q=")
     check empty.status == 200
     check empty.json()["q"].getStr() == ""
+
+  test "parses optional and repeated float query parameters":
+    let response = testApp().get("/floats?min_price=12.75&values=0.5&values=2.25")
+    check response.status == 200
+    check response.json()["min_price"].getFloat() == 12.75
+    check response.json()["values"].len == 2
+    check response.json()["values"][0].getFloat() == 0.5
+    check response.json()["values"][1].getFloat() == 2.25
+
+    let malformed = testApp().get("/floats?min_price=not-a-number")
+    check malformed.status == 400
+    check malformed.fieldMessage("query.min_price") == "must be a number"
 
   test "parses documented boolean spellings without case sensitivity":
     for spelling in ["true", "YES", "1", "On", "y"]:

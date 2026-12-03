@@ -443,10 +443,69 @@ let n = await recent.count()
 | `selectRelated(...)`, `prefetchRelated(...)` | `QuerySet[T]` with eager loading |
 | `selectForUpdate()` | `QuerySet[T]` that raises `QueryError` unless evaluated on a transaction handle |
 | `orderBy("field", "-other")`, `limit(n)`, `offset(n)`, `withDb(db)` | `QuerySet[T]`. `orderBy` replaces `Meta.ordering` |
+| `debugSql()` | `QuerySet[T]` that prints its SQL and bound parameters when evaluated |
+
+For one query, use the fluent method or the wrapper template:
+
+```nim
+let books = await Book.objects.filter(isFeatured = true).debugSql().all()
+# Equivalently:
+let recentBooks = await withSqlDebug(Book.objects.orderBy("-createdAt")).limit(5).all()
+```
+
+To print every submitted ORM statement, including model inserts and updates,
+compile with `-d:fastormDebugSql`. Both modes print parameter values alongside
+the SQL placeholders.
 
 `Model.filter(...)`, `Model.exclude(...)`, `Model.get(...)` and `Model.all()`
 are shortcuts for `Model.objects....`; `model.save()` and `model.delete()`
 work on instances.
+
+### Filter sets
+
+Use `filterSet` to map optional query fields to model filters once, then apply
+the mapping to a query set. A bare query field uses a same-named model field
+with exact matching by default; declare `field` when the model name differs or
+reaches through a relation. `lookup` uses the same checked lookups as `filter`.
+
+```nim
+type BooksQuery = object
+  search: Option[string]
+  category: Option[string]
+  minPageCount: Option[int]
+  sort: Option[string]
+
+filterSet BookFilters, Book:
+  query: BooksQuery
+  search:
+    fields: ["title", "isbn", "author.name"]
+    lookup: icontains
+  category:
+    field: category.slug
+  minPageCount:
+    field: pageCount
+    lookup: gte
+  isFeatured
+
+let filtered = BookFilters.apply(Book.objects, queryParams)
+let page = await filtered.orderBy("title").offset(20).limit(10).all()
+```
+
+Each declared query member must be `Option[T]`; `none` skips it. Unlisted
+members such as `sort`, `page`, and `pageSize` are ignored so ordering and
+pagination remain explicit at the call site. Multi-field `fields` searches
+combine the configured lookup across fields with OR; an empty search string is
+skipped. For special logic or type conversion, `custom` names a procedure of
+type `proc(qs: QuerySet[Book], value: T): QuerySet[Book]`:
+
+```nim
+proc minPriceFilter(qs: QuerySet[Book], value: float64): QuerySet[Book] =
+  qs.filter(sellingPrice >= decimal($value))
+
+# In the filter set declaration:
+# minPrice:
+#   custom: minPriceFilter
+```
 
 ### Bulk updates with `F`
 

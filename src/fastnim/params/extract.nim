@@ -4,7 +4,7 @@
 ## from ``{name}`` route segments, decoded query parameters, request
 ## headers, and typed JSON or form bodies.
 ##
-## Typed URL query extraction supports ``string``, ``int``, ``bool``, enums,
+## Typed URL query extraction supports ``string``, numeric values, ``bool``, enums,
 ## ``Option[T]``, and ``seq[T]``. Boolean words are ASCII case-insensitive;
 ## enum strings are exact and case-sensitive. Sequences consume repeated keys,
 ## while commas remain ordinary characters within a value.
@@ -77,6 +77,8 @@ proc parseQueryScalar[T](raw: string, value: var T): bool {.raises: [].} =
       value = raw
     elif T is int:
       value = parseInt(raw)
+    elif T is SomeFloat:
+      value = T(parseFloat(raw))
     elif T is bool:
       case raw.toLowerAscii()
       of "y", "yes", "true", "1", "on":
@@ -93,7 +95,7 @@ proc parseQueryScalar[T](raw: string, value: var T): bool {.raises: [].} =
     else:
       {.
         error:
-          "typed query parameters support string, int, bool, enum, Option[T], and seq[T]"
+          "typed query parameters support string, numeric, bool, enum, Option[T], and seq[T]"
       .}
     true
   except ValueError:
@@ -104,6 +106,8 @@ proc addQueryValueError[T](
 ) {.raises: [].} =
   when T is int:
     validation.addError(location, "integer", "must be an integer")
+  elif T is SomeFloat:
+    validation.addError(location, "number", "must be a number")
   elif T is bool:
     validation.addError(location, "boolean", "must be a boolean")
   elif T is enum:
@@ -162,7 +166,7 @@ proc queryParam*[T](
   ## ``validation``. Missing ``Option[T]`` values return ``none(T)`` and
   ## missing ``seq[T]`` values return an empty sequence. A sequence consumes
   ## repeated names in URL order; comma-separated text remains one value.
-  ## Supported scalar types are ``string``, ``int``, ``bool``, and enums.
+  ## Supported scalar types are ``string``, numeric types, ``bool``, and enums.
   extractQueryParam(request, name, validation, false, default(T))
 
 proc queryParam*[T](
