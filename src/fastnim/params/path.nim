@@ -92,6 +92,9 @@ proc matchesPathParam*(kind: PathParamKind, raw: string): bool {.raises: [].} =
     var value: bool
     parsePathBool(raw, value)
   of PathParamKind.Uuid:
+    if raw.len != 36 or raw[8] != '-' or raw[13] != '-' or raw[18] != '-' or
+        raw[23] != '-':
+      return false
     try:
       discard parseUUID(raw)
       true

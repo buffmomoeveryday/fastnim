@@ -59,6 +59,12 @@ suite "Typed path parameters":
     check app.handleSync(initRequest(HttpMethod.Get, "/pages/-1")).status == 404
     check app.handleSync(initRequest(HttpMethod.Get, "/flags/maybe")).status == 404
     check app.handleSync(initRequest(HttpMethod.Get, "/books/not-a-uuid")).status == 404
+    check app.handleSync(
+      initRequest(HttpMethod.Get, "/books/00112233445566778899aabbccddeeff")
+    ).status == 404
+    check app.handleSync(
+      initRequest(HttpMethod.Get, "/books/001122334-455-6677-8899-aabbccddeeff")
+    ).status == 404
     check calls == 0
 
   test "preserves legacy string path parameters":
