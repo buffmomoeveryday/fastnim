@@ -786,6 +786,26 @@ different template engine, or install several aliases and select one with
 ``render(..., `using` = "alias")``. Backend plugins are created with
 `templateBackendPlugin(alias, renderer, directories, isDefault)`; the renderer
 receives the template name, JSON context, and configured search directories.
+For compile-time field checking, pass a typed Nim object to `renderTyped` and
+enable `staticInclude`:
+
+```nim
+type
+  User = object
+    name, email: string
+  UserPage = object
+    user: User
+
+app.installPlugin(templatePlugin(directories = @["templates"], staticInclude = true))
+app.get("/users"):
+  let page = UserPage(user: User(name: "Ada", email: "ada@example.test"))
+  renderTyped(request, "user.html", page)
+```
+
+An unknown field such as `user.email` fails compilation. Ordinary `render`
+accepts `JsonNode` and raises at runtime when a referenced path is missing.
+`renderTyped` requires embedded templates; disk-loaded templates use ordinary
+runtime validation.
 The built-in backend reads configured directories when the plugin is installed,
 so restart the app after changing disk-loaded templates. For templates baked
 into the executable, use `templatePlugin(directories = @["templates"], staticInclude = true)`.

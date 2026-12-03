@@ -2,6 +2,14 @@ import std/[json, os]
 
 import fastnim
 
+type
+  TemplateUser = object
+    name: string
+    email: string
+  TypedPageContext = object
+    user: TemplateUser
+    entries: seq[TemplateUser]
+
 let templateDir = getTempDir() / "fastnim-template-tests"
 createDir(templateDir)
 writeFile(templateDir / "hello.html", "<h1>{{ name }}</h1>")
@@ -11,6 +19,7 @@ writeFile(templateDir / "child.html", "{% extends \"base.html\" %}{% block body 
 writeFile(templateDir / "part.html", "<i>{{ value|upper }}</i>")
 writeFile(templateDir / "include.html", "{% include \"part.html\" %}")
 writeFile(templateDir / "branch.html", "{% if first %}first{% elif second %}second{% else %}other{% endif %}")
+writeFile(templateDir / "missing.html", "{{ user.email }}")
 
 block rendersDjangoTemplatesAndEscapesByDefault:
   let app = initFastNim(logs = false)
@@ -70,6 +79,14 @@ block requiresAnInstalledBackend:
   doAssertRaises ValueError:
     discard render(req, "hello.html")
 
+block runtimeRenderRejectsUnknownJsonPaths:
+  let app = initFastNim(logs = false)
+  app.installPlugin(templatePlugin(directories = @[templateDir]))
+  var req = initRequest(HttpMethod.Get, "/")
+  req.context = app.context
+  doAssertRaises ValueError:
+    discard render(req, "missing.html", %*{"user": {"name": "Ada"}})
+
 block embedsTemplatesAtCompileTime:
   let app = initFastNim(logs = false)
   app.installPlugin(templatePlugin(
@@ -79,5 +96,11 @@ block embedsTemplatesAtCompileTime:
   req.context = app.context
   let embeddedResponse = render(req, "embedded.html", %*{"name": "Nim"})
   doAssert embeddedResponse.body == "<p>embedded Nim</p>\n"
+  let page = TypedPageContext(
+    user: TemplateUser(name: "Ada", email: "ada@example.test"),
+    entries: @[TemplateUser(name: "Grace", email: "grace@example.test")],
+  )
+  doAssert renderTyped(req, "typed.html", page).body ==
+    "<h1>Ada</h1><i>grace@example.test</i>\n"
 
 removeDir(templateDir)

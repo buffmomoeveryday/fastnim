@@ -1,6 +1,6 @@
 ## Swappable server-side template backends for FastNim.
 
-import std/[json, macros, os, strutils, tables]
+import std/[json, jsonutils, macrocache, macros, os, sets, strutils, tables]
 
 import ../context/http
 import ../context/state
@@ -8,6 +8,7 @@ import ../plugin
 import ../routing/router
 
 const TemplateRegistryKey = "fastnim.templates.registry.v1"
+const EmbeddedTemplateSources = CacheTable"fastnim.templates.embedded.sources.v1"
 
 type
   TemplateRenderProc* = proc(
@@ -183,16 +184,20 @@ proc parseNodes(tokens: seq[string], pos: var int, stops: openArray[string]): se
         value: if token.startsWith("var:"): token[4 .. ^1] else: token))
       inc pos
 
-proc lookup(context: JsonNode, path: string): JsonNode =
+proc lookup(context: JsonNode, path: string, allowMissing = false): JsonNode {.raises: [CatchableError].} =
   result = context
   for part in path.split('.'):
     if result.kind == JObject and part in result:
       result = result[part]
     elif result.kind == JArray:
-      try: result = result[parseInt(part)]
-      except CatchableError: return newJNull()
+      try:
+        result = result[parseInt(part)]
+      except CatchableError:
+        if allowMissing: return newJNull()
+        raise newException(ValueError, "template variable does not exist: " & path)
     else:
-      return newJNull()
+      if allowMissing: return newJNull()
+      raise newException(ValueError, "template variable does not exist: " & path)
 
 proc scalar(value: JsonNode): string =
   case value.kind
@@ -225,10 +230,14 @@ proc truthy(value: JsonNode): bool =
 proc expression(context: JsonNode, source: string): tuple[value: string, safe: bool] {.raises: [CatchableError].} =
   let parts = source.split('|')
   let first = parts[0].strip()
+  var toleratesMissing = false
+  for index in 1 ..< parts.len:
+    if parts[index].strip().startsWith("default"):
+      toleratesMissing = true
   var value = if first.len >= 2 and first[0] in {'"', '\''} and first[^1] == first[0]:
     %first[1 .. ^2]
   else:
-    lookup(context, first)
+    lookup(context, first, allowMissing = toleratesMissing)
   var safe = false
   for i in 1 ..< parts.len:
     let filter = parts[i].strip()
@@ -407,7 +416,11 @@ macro templatePlugin*(
             let name = relativePath(path, absDir).replace('\\', '/')
             if name notin includedNames:
               includedNames[name] = true
-              embedded.add((name, staticRead(path)))
+              let source = staticRead(path)
+              embedded.add((name, source))
+              EmbeddedTemplateSources[alias & ":" & name] = newLit(source)
+              if isDefault:
+                EmbeddedTemplateSources["default:" & name] = newLit(source)
       except ValueError as exc:
         error(exc.msg, directoryNode)
   let sourceEntries = newLit(embedded)
@@ -418,5 +431,184 @@ macro templatePlugin*(
     newLit(isDefault),
     sourceEntries,
     newLit(staticInclude),
+  )
+
+proc fieldName(node: NimNode): string {.compileTime.} =
+  if node.kind == nnkPostfix and node.len == 2:
+    $node[1]
+  else:
+    $node
+
+proc objectType(node: NimNode): NimNode {.compileTime.} =
+  result = node
+  if result.kind == nnkSym:
+    result = result.getTypeImpl
+  if result.kind == nnkTypeDef:
+    result = result[2]
+  if result.kind == nnkRefTy or result.kind == nnkPtrTy:
+    result = result[0]
+  if result.kind == nnkSym:
+    result = result.getTypeImpl
+    if result.kind == nnkTypeDef:
+      result = result[2]
+
+proc objectFieldType(node: NimNode, name: string): NimNode {.compileTime.} =
+  let impl = objectType(node)
+  if impl.kind != nnkObjectTy:
+    return nil
+  let fields = impl[2]
+  if fields.kind == nnkRecList:
+    for field in fields:
+      if field.kind == nnkIdentDefs:
+        for index in 0 ..< field.len - 2:
+          if fieldName(field[index]) == name:
+            return field[^2]
+  if impl[1].kind != nnkEmpty:
+    return objectFieldType(impl[1], name)
+
+proc lookupFieldType(
+    rootType: NimNode, path: string, locals: Table[string, NimNode]
+): NimNode {.compileTime.} =
+  let parts = path.split('.')
+  if parts.len == 0 or parts[0].len == 0:
+    return nil
+  if parts[0] in locals:
+    result = locals[parts[0]]
+  else:
+    result = objectFieldType(rootType, parts[0])
+  if result.isNil:
+    return nil
+  for index in 1 ..< parts.len:
+    result = objectFieldType(result, parts[index])
+    if result.isNil:
+      return nil
+
+proc sequenceItemType(node: NimNode): NimNode {.compileTime.} =
+  var typ = node
+  if typ.kind == nnkSym:
+    typ = typ.getTypeInst
+  if typ.kind == nnkBracketExpr and typ.len >= 2:
+    let constructor = $typ[0]
+    if constructor == "seq" or constructor == "openArray":
+      return typ[1]
+    if constructor == "array" and typ.len == 3:
+      return typ[2]
+  let impl = objectType(node)
+  if impl.kind == nnkBracketExpr and impl.len >= 2 and $impl[0] == "seq":
+    return impl[1]
+
+proc checkTypedTemplate(
+    alias, name: string,
+    rootType: NimNode,
+    initialLocals: Table[string, NimNode],
+    visited: var HashSet[string],
+    callNode: NimNode,
+) {.compileTime.} =
+  let cacheKey = alias & ":" & name
+  if cacheKey in visited:
+    return
+  if cacheKey notin EmbeddedTemplateSources:
+    error(
+      "type-safe rendering requires templatePlugin(staticInclude = true) for template " &
+        name,
+      callNode,
+    )
+  visited.incl(cacheKey)
+  let source = EmbeddedTemplateSources[cacheKey].strVal
+  var locals = initialLocals
+  var loopStack: seq[tuple[name: string, previous: NimNode, existed: bool]] = @[]
+  var position = 0
+  while position < source.len:
+    let varStart = source.find("{{", position)
+    let tagStart = source.find("{%", position)
+    var next = source.len
+    var isVariable = false
+    if varStart >= 0 and varStart < next:
+      next = varStart
+      isVariable = true
+    if tagStart >= 0 and tagStart < next:
+      next = tagStart
+      isVariable = false
+    if next == source.len:
+      break
+    let delimiter = if isVariable: "}}" else: "%}"
+    let finish = source.find(delimiter, next + 2)
+    if finish < 0:
+      error("unclosed template expression in " & name, callNode)
+    let content = source[next + 2 ..< finish].strip()
+    if isVariable:
+      let path = content.split('|')[0].strip()
+      if path.len > 0 and path[0] notin {'"', '\''}:
+        if lookupFieldType(rootType, path, locals).isNil:
+          error("template " & name & " references unknown context field `" & path & "`", callNode)
+    else:
+      let parts = content.splitWhitespace()
+      if parts.len > 0:
+        case parts[0]
+        of "include", "extends":
+          if parts.len >= 2:
+            let includedName = parts[1].strip(chars = {'"', '\''})
+            checkTypedTemplate(alias, includedName, rootType, locals, visited, callNode)
+        of "for":
+          if parts.len == 4 and parts[2] == "in":
+            let iterableType = lookupFieldType(rootType, parts[3], locals)
+            if iterableType.isNil:
+              error("template " & name & " references unknown context field `" & parts[3] & "`", callNode)
+            let itemType = sequenceItemType(iterableType)
+            if itemType.isNil:
+              error("template loop source `" & parts[3] & "` must be a sequence", callNode)
+            let localName = parts[1]
+            let existed = localName in locals
+            let previous = if existed: locals[localName] else: nil
+            loopStack.add((localName, previous, existed))
+            locals[localName] = itemType
+        of "endfor":
+          if loopStack.len > 0:
+            let previous = loopStack.pop()
+            if previous.existed: locals[previous.name] = previous.previous
+            else: locals.del(previous.name)
+        of "if", "elif":
+          for candidate in parts[1 .. ^1]:
+            if candidate.len > 0 and candidate[0] in {'"', '\''}:
+              continue
+            let value = candidate.strip(chars = {'(', ')', ','})
+            if value.len == 0 or value in [
+              "and", "or", "not", "in", "notin", "==", "=", "!=", ">", "<", ">=", "<=",
+              "True", "False", "None",
+            ]:
+              continue
+            if value.allCharsInSet({'0'..'9', '.', '-'}) or lookupFieldType(rootType, value, locals).isNil:
+              if value.allCharsInSet({'0'..'9', '.', '-'}): continue
+              error("template " & name & " references unknown context field `" & value & "`", callNode)
+        else:
+          discard
+    position = finish + 2
+
+macro renderTyped*(
+    request: typed,
+    templateName: static[string],
+    context: typed,
+    status: untyped = 200,
+    backendAlias: static[string] = "",
+): untyped =
+  ## Renders using a Nim object context and checks template field paths at compile time.
+  ##
+  ## Compile-time validation requires the matching backend to be installed with
+  ## ``staticInclude = true``. Disk-loaded templates are validated at render time.
+  let contextType = context.getTypeInst
+  if contextType.kind == nnkSym and $contextType == "JsonNode":
+    error("renderTyped requires a Nim object context, not JsonNode", context)
+  let alias = if backendAlias.len > 0: backendAlias else: "default"
+  var visited = initHashSet[string]()
+  checkTypedTemplate(
+    alias, templateName, contextType, initTable[string, NimNode](), visited, context
+  )
+  result = newCall(
+    bindSym"render",
+    request,
+    newLit(templateName),
+    newCall(bindSym"%*", context),
+    status,
+    newLit(if backendAlias.len > 0: backendAlias else: ""),
   )
 
