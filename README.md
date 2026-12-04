@@ -781,7 +781,11 @@ app.get("/users/{name}"):
 See [`examples/templates.nim`](examples/templates.nim) for a runnable sample.
 
 The backend supports variable lookup, common filters, `if`/`for` (including
-`empty`), `include`, and `extends`/`block`. Use a different backend for a
+`empty`), `include`, and `extends`/`block`. `render` also accepts typed Nim
+objects and named tuples; FastORM models and model sequences are converted into
+nested template values automatically. Await a query first, then pass a context
+such as `render(request, "users.html", (users: usersQuerySet))` to use
+`{{ user.name }}` in a loop. Use a different backend for a
 different template engine, or install several aliases and select one with
 ``render(..., `using` = "alias")``. Backend plugins are created with
 `templateBackendPlugin(alias, renderer, directories, isDefault)`; the renderer
