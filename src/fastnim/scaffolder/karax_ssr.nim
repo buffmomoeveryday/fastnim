@@ -91,38 +91,17 @@ pageRouter.post(
 """
 
 proc mainSource(name: string, auth: bool): string =
-  let authImports = if auth: "import auth\nimport routers/auth as auth_routes\n" else: ""
-  let authSetup =
-    if auth:
-      "app.installPlugin(authentication())\napp.addRouter(auth_routes.authRouter)\n"
-    else:
-      ""
   """## """ & name & """ server-rendered application.
 
 import chronos
 import fastnim
-import fastnim/orm
-
 import settings
-""" & authImports & """import routers/pages
-
-let app = initFastNim()
-app.installPlugin(htmxPlugin())
-""" & authSetup & """app.addRouter(pageRouter)
-
-proc openApp(ctx: Context) =
-  let database = waitFor openDatabase(databasePath)
-  ctx.setContext("database", database)
-
-proc closeApp(ctx: Context) =
-  waitFor ctx.get("database", Database).close()
-
-app.onLoad openApp
-app.onUnload closeApp
+import application
 
 when isMainModule:
-  let server = app.serve(port = appPort())
-  echo "Listening at http://127.0.0.1:" & $appPort()
+  let config = loadSettings()
+  let server = newApp().serve(address = config.host, port = config.port)
+  echo "Listening at http://" & config.host & ":" & $config.port
   waitFor server.join()
 """
 
@@ -169,6 +148,9 @@ suite """" & name & """ templates":
 proc scaffoldKaraxSsr*(dir, name: string, auth = false) =
   ## Writes a structured server-rendered HTMX project into ``dir``.
   scaffoldStructuredProject(dir, name, ssr = true)
+  writeSsrFile(
+    dir / "src" / "application.nim", applicationSource(name, auth, ssr = true)
+  )
   writeSsrFile(dir / "src" / "services" / "authors_service.nim", serviceSource())
   writeSsrFile(dir / "src" / "templates" / "base.nim", baseTemplateSource())
   writeSsrFile(dir / "src" / "templates" / "authors.nim", authorsTemplateSource())
