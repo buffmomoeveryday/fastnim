@@ -43,19 +43,88 @@ task seed, "Run database seeders":
 """
 
 proc settingsSource(name: string): string =
-  """## Application settings shared by the server and management commands.
+  """## Settings selected for the current runtime environment.
 
 import std/[os, strutils]
+import ./project_settings
+import ./settings/[dev, prod]
 
-const
-  appName* = """" & name & """"
-  migrationsDir* = "src/migrations"
+export project_settings
 
-let databasePath* = getEnv("DATABASE_PATH", "database.db")
+proc loadSettings*(): ProjectSettings =
+  ## Loads development or production defaults, with deployment environment overrides.
+  let selected = getEnv("FASTNIM_ENV", "dev").toLowerAscii()
+  case selected
+  of "dev", "development": result = dev.developmentSettings()
+  of "prod", "production": result = prod.productionSettings()
+  else:
+    raise newException(ValueError, "FASTNIM_ENV must be dev or prod")
 
-proc appPort*(): uint16 =
-  ## Returns the HTTP port configured through ``PORT``.
-  uint16(getEnv("PORT", "8000").parseInt())
+  result.databasePath = getEnv("DATABASE_PATH", result.databasePath)
+  result.host = getEnv("HOST", result.host)
+  let configuredPort = getEnv("PORT")
+  if configuredPort.len > 0:
+    let parsedPort = parseInt(configuredPort)
+    if parsedPort < 1 or parsedPort > 65535:
+      raise newException(ValueError, "PORT must be between 1 and 65535")
+    result.port = uint16(parsedPort)
+"""
+
+proc projectSettingsSource(): string =
+  """## Shared project settings type.
+
+import fastnim
+
+type ProjectSettings* = object ## Typed configuration shared by the app and CLI.
+  appName*: string ## Project name.
+  environment*: string ## Selected environment name.
+  databasePath*: string ## SQLite database file.
+  migrationsDir*: string ## Compiled migration module directory.
+  host*: string ## HTTP listen address.
+  port*: uint16 ## HTTP listen port.
+  logs*: bool ## Enables FastNim application logs.
+  requestLimits*: RequestLimits ## HTTP and streaming resource limits.
+  openApi*: OpenApiSettings ## OpenAPI document and UI settings.
+"""
+
+proc devSettingsSource(name: string): string =
+  """## Development defaults.
+
+import ../project_settings
+import fastnim
+
+proc developmentSettings*(): ProjectSettings =
+  ProjectSettings(
+    appName: """" & name & """",
+    environment: "development",
+    databasePath: "database.db",
+    migrationsDir: "src/migrations",
+    host: "127.0.0.1",
+    port: 8000,
+    logs: true,
+    requestLimits: initRequestLimits(),
+    openApi: initOpenApiSettings(title = """" & name & """"),
+  )
+"""
+
+proc prodSettingsSource(name: string): string =
+  """## Production defaults.
+
+import ../project_settings
+import fastnim
+
+proc productionSettings*(): ProjectSettings =
+  ProjectSettings(
+    appName: """" & name & """",
+    environment: "production",
+    databasePath: "database.db",
+    migrationsDir: "src/migrations",
+    host: "0.0.0.0",
+    port: 8000,
+    logs: true,
+    requestLimits: initRequestLimits(),
+    openApi: initOpenApiSettings(title = """" & name & """"),
+  )
 """
 
 proc manageSource(): string =
@@ -68,9 +137,10 @@ import migrations/all
 import seeders/all as project_seeders
 
 when isMainModule:
+  let config = loadSettings()
   quit runCli(
-    defaultDbPath = databasePath,
-    defaultMigrationsDir = migrationsDir,
+    defaultDbPath = config.databasePath,
+    defaultMigrationsDir = config.migrationsDir,
     seeders = project_seeders.seeders(),
   )
 """
@@ -136,38 +206,61 @@ authorRouter.post("/", body = Author.ignore(id), responses = @[(201, Author)]):
   created await createAuthor(body)
 """
 
-proc mainSource(name: string, auth: bool): string =
+proc applicationSource(name: string, auth: bool, ssr = false): string =
   let authImports = if auth: "import auth\nimport routers/auth as auth_routes\n" else: ""
+  let routeImports = if ssr: "import routers/pages\n" else: "import routers/authors\n"
+  let routeSetup =
+    if ssr:
+      "result.installPlugin(htmxPlugin())\nresult.addRouter(pageRouter)\n"
+    else:
+      "result.addRouter(authorRouter, prefix = \"/api\")\n"
   let authSetup =
     if auth:
-      "app.installPlugin(authentication())\napp.addRouter(auth_routes.authRouter, prefix = \"/api\")\n"
+      "result.installPlugin(authentication())\nresult.addRouter(auth_routes.authRouter" &
+        (if ssr: ")\n" else: ", prefix = \"/api\")\n")
     else:
       ""
-  """## """ & name & """ application entrypoint.
+  """## Application assembly for """ & name & """.
 
-import chronos
 import fastnim
 import fastnim/orm
 
 import settings
-""" & authImports & """import routers/authors
+""" & authImports & routeImports & """
 
-let app = initFastNim()
-""" & authSetup & """app.addRouter(authorRouter, prefix = "/api")
+proc newApp*(): Application =
+  ## Builds the application from the project's selected settings.
+  let config = loadSettings()
+  result = initFastNim(
+    logs = config.logs,
+    openApi = config.openApi,
+    limits = config.requestLimits,
+  )
+""" & (if ssr: "result.installPlugin(htmxPlugin())\n" else: "") & authSetup & routeSetup & """
 
-proc openApp(ctx: Context) =
-  let database = waitFor openDatabase(databasePath)
-  ctx.setContext("database", database)
+  proc openApp(ctx: Context) =
+    let database = waitFor openDatabase(config.databasePath)
+    ctx.setContext("database", database)
 
-proc closeApp(ctx: Context) =
-  waitFor ctx.get("database", Database).close()
+  proc closeApp(ctx: Context) =
+    waitFor ctx.get("database", Database).close()
 
-app.onLoad openApp
-app.onUnload closeApp
+  result.onLoad openApp
+  result.onUnload closeApp
+"""
+
+proc mainSource(name: string): string =
+  """## """ & name & """ application entrypoint.
+
+import chronos
+import fastnim
+import settings
+import application
 
 when isMainModule:
-  let server = app.serve(port = appPort())
-  echo "Listening at http://127.0.0.1:" & $appPort()
+  let config = loadSettings()
+  let server = newApp().serve(address = config.host, port = config.port)
+  echo "Listening at http://" & config.host & ":" & $config.port
   waitFor server.join()
 """
 
@@ -228,7 +321,12 @@ nimble run
 automatically; run `nimble migrate` during deployment before starting it.
 Add async seeders to `src/seeders/all.nim` and run them with `nimble seed`.
 
+`FASTNIM_ENV=prod` selects production defaults; it defaults to development.
+`DATABASE_PATH`, `HOST`, and `PORT` override the selected environment's values.
+
 - Settings: `src/settings.nim`
+- Environment defaults: `src/settings/dev.nim` and `src/settings/prod.nim`
+- App bootstrap: `src/application.nim`
 - Models: `src/models/`
 - Routers: `src/routers/`
 - Services: `src/services/`
@@ -242,6 +340,11 @@ proc scaffoldStructuredProject*(dir, name: string, auth = false, ssr = false) =
   writeApiFile(dir / "config.nims", "switch(\"path\", \"src\")\n")
   writeApiFile(dir / ".gitignore", "database.db*\n/.fastnim/\n/" & name & "\n")
   writeApiFile(dir / "src" / "settings.nim", settingsSource(name))
+  writeApiFile(dir / "src" / "project_settings.nim", projectSettingsSource())
+  writeApiFile(dir / "src" / "settings" / "dev.nim", devSettingsSource(name))
+  writeApiFile(dir / "src" / "settings" / "prod.nim", prodSettingsSource(name))
+  if not ssr:
+    writeApiFile(dir / "src" / "application.nim", applicationSource(name, auth))
   writeApiFile(dir / "src" / "manage.nim", manageSource())
   writeApiFile(
     dir / "src" / "migrations" / "all.nim", "## Compiled migrations.\n\ndiscard\n"
@@ -255,7 +358,7 @@ proc scaffoldStructuredProject*(dir, name: string, auth = false, ssr = false) =
   if not ssr:
     writeApiFile(dir / "src" / "services" / "authors_service.nim", serviceSource())
     writeApiFile(dir / "src" / "routers" / "authors.nim", routerSource())
-    writeApiFile(dir / "src" / name & ".nim", mainSource(name, auth))
+    writeApiFile(dir / "src" / name & ".nim", mainSource(name))
   if auth:
     writeApiFile(
       dir / "src" / "auth.nim", jwtAuthSource(["/api/*"], ["/api/auth/login"])

@@ -781,7 +781,11 @@ app.get("/users/{name}"):
 See [`examples/templates.nim`](examples/templates.nim) for a runnable sample.
 
 The backend supports variable lookup, common filters, `if`/`for` (including
-`empty`), `include`, and `extends`/`block`. Use a different backend for a
+`empty`), `include`, and `extends`/`block`. `render` also accepts typed Nim
+objects and named tuples; FastORM models and model sequences are converted into
+nested template values automatically. Await a query first, then pass a context
+such as `render(request, "users.html", (users: usersQuerySet))` to use
+`{{ user.name }}` in a loop. Use a different backend for a
 different template engine, or install several aliases and select one with
 ``render(..., `using` = "alias")``. Backend plugins are created with
 `templateBackendPlugin(alias, renderer, directories, isDefault)`; the renderer
@@ -957,10 +961,13 @@ installCallback)` and install middleware via `app.addMiddleware`, scoped state t
 
 ### Inertia.js
 
-The Inertia plugin turns normal FastNim routes into Inertia page responses. It
-serves the initial HTML shell, returns protocol JSON for `X-Inertia` requests,
-supports shared and partial props, checks asset versions, and converts `302`
-responses after non-GET Inertia requests to `303`.
+The version-neutral Inertia import currently selects the v3 adapter. The v3
+implementation lives in `fastnim/plugins/inertia/version_three`, leaving room
+for a separate v2 adapter. It handles initial HTML and Inertia JSON responses,
+version checks, partial prop selection, shared props middleware, redirect
+handling, and v3 page metadata. Use `inertiaAsync` with `inertiaProp` for
+request-aware regular, optional, deferred, once, and merge-style props. An
+optional SSR callback can forward the page object to an Inertia SSR service.
 
 ```nim
 import std/json
@@ -971,8 +978,8 @@ let app = initFastNim()
 app.installPlugin:
   inertiaPlugin(initInertiaOptions(
     version = "assets-v1",
-    sharedProps = %*{"appName": "FastNim"},
   ))
+app.addMiddleware(shareInertiaProps(%*{"appName": "FastNim"}))
 
 app.get("/users"):
   inertia("Users/Index", %*{"users": ["Ada", "Linus"]})
@@ -980,8 +987,8 @@ app.get("/users"):
 
 The default HTML shell loads `/assets/app.js`. Pass a custom `rootTemplate`
 to `initInertiaOptions` when using another asset path or additional head tags.
-Use `inertiaLocation(url)` when an Inertia request must trigger a full-page
-visit. See [`examples/inertia.nim`](examples/inertia.nim) for a runnable server.
+Use `inertiaLocation(url)` for an Inertia full-page visit. See
+[`examples/inertia.nim`](examples/inertia.nim) for a runnable server.
 
 ## Server-Sent Events
 

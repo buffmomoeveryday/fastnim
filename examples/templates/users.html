@@ -4,7 +4,7 @@
   <body>
     <h1>Users</h1>
     <ul>
-      {% for user in users %}<li>{{ user }}</li>{% empty %}<li>No users</li>{% endfor %}
+    {% for user in users %}<li>{{ user.name }}</li>{% empty %}<li>No users</li>{% endfor %}
     </ul>
   </body>
 </html>

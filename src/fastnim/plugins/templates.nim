@@ -5,6 +5,7 @@ import std/[json, jsonutils, macrocache, macros, os, sets, strutils, tables]
 import ../context/http
 import ../context/state
 import ../plugin
+import ../private/jsonconversion
 import ../routing/router
 
 const TemplateRegistryKey = "fastnim.templates.registry.v1"
@@ -98,6 +99,20 @@ proc render*(
   let backend = backends.backends[alias]
   result = html(backend.renderTemplate(templateName, context, backend.directories))
   result.status = status
+
+proc render*[T](
+    request: Request,
+    templateName: string,
+    context: T,
+    status = 200,
+    `using` = "",
+): Response {.raises: [CatchableError].} =
+  ## Renders a template with a typed Nim object or named tuple as context.
+  ##
+  ## Values use FastNim's JSON conversion, including FastORM model hooks. For
+  ## example, pass ``(users: usersQuerySet)`` after awaiting
+  ## ``User.objects.all()``; the template can access ``user.name``.
+  render(request, templateName, toJsonValue(context), status, `using`)
 
 type DtlNode = object
   kind: string

@@ -1,6 +1,6 @@
 # Package
 
-version = "1.5.0"
+version = "2.0.0"
 author = "Siddhartha Khanal"
 description = "A small FastNim API-inspired web framework for Chronos"
 license = "MIT"
@@ -32,6 +32,7 @@ task docs, "Generate HTML API documentation with nim doc":
     "src/fastnim/static/files.nim", "src/fastnim/static/embed.nim",
     "src/fastnim/testing.nim", "src/fastnim/plugin.nim", "src/fastnim/plugins.nim",
     "src/fastnim/plugins/ratelimit.nim", "src/fastnim/plugins/inertia.nim",
+    "src/fastnim/plugins/inertia/version_three.nim",
     "src/fastnim/plugins/datastar.nim", "src/fastnim/plugins/auth.nim",
     "src/fastnim/plugins/auth/schemes.nim", "src/fastnim/plugins/auth/patterns.nim",
     "src/fastnim/plugins/auth/session.nim", "src/fastnim/plugins/s3.nim",
