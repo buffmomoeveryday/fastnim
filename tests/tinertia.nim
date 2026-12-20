@@ -49,10 +49,12 @@ block rendersInertiaJsonResponse:
   doAssert page["version"].getStr() == "assets-v1"
 
 block mergesSharedPropsWithRoutePrecedence:
-  let options = initInertiaOptions(sharedProps = %*{"auth": {"name": "Ada"}, "page": 1})
-  let response = newInertiaApp(options).handleSync(
-      initRequest(HttpMethod.Get, "/users", inertiaHeaders())
-    )
+  let app = initFastNim(logs = false)
+  app.installPlugin(inertiaPlugin())
+  app.addMiddleware(shareInertiaProps(%*{"auth": {"name": "Ada"}, "page": 1}))
+  app.get("/users"):
+    inertia("Users/Index", %*{"users": ["Ada", "Linus"], "page": 2})
+  let response = app.handleSync(initRequest(HttpMethod.Get, "/users", inertiaHeaders()))
   let props = parseJson(response.body)["props"]
   doAssert props["auth"]["name"].getStr() == "Ada"
   doAssert props["page"].getInt() == 2
@@ -110,7 +112,7 @@ block validatesPublicInputs:
   doAssertRaises ValueError:
     discard inertia("Users/Index", %*[1, 2])
   doAssertRaises ValueError:
-    discard initInertiaOptions(sharedProps = %*[1, 2])
+    discard shareInertiaProps(%*[1, 2])
 
 block detectsInertiaRequests:
   doAssert initRequest(HttpMethod.Post, "/login", inertiaHeaders()).isInertiaRequest()
