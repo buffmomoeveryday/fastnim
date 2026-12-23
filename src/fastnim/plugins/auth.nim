@@ -16,9 +16,29 @@
 ##   json(%*{"user": request.authSubject()})
 ## ```
 ##
+## For a model-backed user system, configure ``userLoader`` once. It is the
+## framework equivalent of Django's ``get_user``: resolve the verified subject,
+## reject disabled users by returning nil, and attach safe application claims.
+##
+## ```nim
+## let authOpts = initAuthOptions(
+##   schemes = {AuthScheme.Jwt}, jwtSecrets = @[secret],
+##   userLoader = proc(
+##       request: Request, identity: AuthIdentity
+##   ): Future[AuthIdentity] {.closure, async: (raises: [CatchableError]).} =
+##     let user = await users.getById(identity.subject)
+##     if user.isNil or not user.isActive:
+##       return nil
+##     identity.claims["email"] = %user.email
+##     identity
+## )
+## app.installPlugin(authPlugin(authOpts))
+## ```
+##
 ## Verified requests carry ``x-auth-subject`` and ``x-auth-scheme`` headers
-## downstream. Those headers are always stripped first, so clients cannot
-## spoof them — never trust values a client sends directly.
+## downstream. When a user loader is configured, ``request.authClaims()`` also
+## exposes its safe claims. These internal headers are always stripped first,
+## so clients cannot spoof them — never trust values a client sends directly.
 ##
 ## ``app.addMiddleware`` middleware does not run for SSE or WebSocket routes. Inside
 ## ``app.sse`` blocks, verify explicitly with ``authenticate`` (wrapping the
@@ -45,25 +65,36 @@ const
     ## Downstream header carrying the verified subject.
   AuthSchemeHeader* = "x-auth-scheme"
     ## Downstream header carrying the verifying scheme name.
+  AuthClaimsHeader* = "x-auth-claims"
+    ## Internal, signed-request header carrying resolved JSON claims.
 
-type AuthOptions* = object ## Configuration installed by ``authPlugin``.
-  schemes*: set[AuthScheme] ## Accepted mechanisms; must not be empty.
-  includePaths*: seq[string]
-    ## Protected URL patterns (``{name}`` and trailing ``*`` allowed).
-  excludePaths*: seq[string] ## Public URL patterns; exclusions always win.
-  realm*: string ## Authentication realm reported in challenges.
-  bearerTokens*: Table[string, string] ## Static bearer token to subject mapping.
-  apiKeys*: Table[string, string] ## Static API key to subject mapping.
-  apiKeyHeader*: string ## Header carrying API keys.
-  apiKeyQuery*: string ## Query parameter also accepted for API keys; empty disables it.
-  basicUsers*: Table[string, string]
-    ## Username to password mapping. Passwords are compared in constant
-    ## time, but for production look users up in a real credential store
-    ## with a password hasher instead of keeping them here.
-  jwtSecrets*: seq[string] ## HS256 secrets tried in order, so rotation is hitless.
-  jwtLeewaySeconds*: int ## Clock skew accepted for ``exp``/``nbf``.
-  sessionStore*: SessionStore ## Enables the session scheme when set.
-  sessionCookie*: string ## Cookie carrying session ids.
+type
+  AuthUserLoader* = proc(
+      request: Request, identity: AuthIdentity
+  ): Future[AuthIdentity] {.closure, async: (raises: [CatchableError]).}
+    ## Resolves a verified subject against the application's user store.
+    ## Return the identity with application claims, or nil to reject it.
+
+  AuthOptions* = object ## Configuration installed by ``authPlugin``.
+    schemes*: set[AuthScheme] ## Accepted mechanisms; must not be empty.
+    includePaths*: seq[string]
+      ## Protected URL patterns (``{name}`` and trailing ``*`` allowed).
+    excludePaths*: seq[string] ## Public URL patterns; exclusions always win.
+    realm*: string ## Authentication realm reported in challenges.
+    bearerTokens*: Table[string, string] ## Static bearer token to subject mapping.
+    apiKeys*: Table[string, string] ## Static API key to subject mapping.
+    apiKeyHeader*: string ## Header carrying API keys.
+    apiKeyQuery*: string ## Query parameter also accepted for API keys; empty disables it.
+    basicUsers*: Table[string, string]
+      ## Username to password mapping. Passwords are compared in constant
+      ## time, but for production look users up in a real credential store
+      ## with a password hasher instead of keeping them here.
+    jwtSecrets*: seq[string] ## HS256 secrets tried in order, so rotation is hitless.
+    jwtLeewaySeconds*: int ## Clock skew accepted for ``exp``/``nbf``.
+    sessionStore*: SessionStore ## Enables the session scheme when set.
+    sessionCookie*: string ## Cookie carrying session ids.
+    userLoader*: AuthUserLoader
+      ## Optional application user lookup, similar to Django's ``get_user``.
 
 proc initAuthOptions*(
     schemes: set[AuthScheme] = {AuthScheme.Bearer},
@@ -79,6 +110,7 @@ proc initAuthOptions*(
     jwtLeewaySeconds = 60,
     sessionStore: SessionStore = nil,
     sessionCookie = "session_id",
+    userLoader: AuthUserLoader = nil,
 ): AuthOptions =
   ## Creates auth configuration, failing fast on certain misconfiguration.
   ##
@@ -124,6 +156,7 @@ proc initAuthOptions*(
     jwtLeewaySeconds: jwtLeewaySeconds,
     sessionStore: sessionStore,
     sessionCookie: sessionCookie,
+    userLoader: userLoader,
   )
 
 proc authSubject*(request: Request): string {.inline, raises: [].} =
@@ -134,7 +167,20 @@ proc authScheme*(request: Request): string {.inline, raises: [].} =
   ## Returns the verifying scheme name set by the auth middleware, or "".
   request.header(AuthSchemeHeader)
 
-proc authenticate*(
+proc authClaims*(request: Request): JsonNode =
+  ## Returns claims attached to the verified identity or an empty JSON object.
+  ##
+  ## The middleware strips this internal header before authentication, so a
+  ## client cannot inject claims into a protected handler.
+  let encoded = request.header(AuthClaimsHeader)
+  if encoded.len == 0:
+    return newJObject()
+  try:
+    parseJson(base64UrlDecode(encoded))
+  except CatchableError:
+    newJObject()
+
+proc authenticateCredentials(
     request: Request, options: AuthOptions
 ): Future[AuthIdentity] {.async: (raises: [CatchableError]).} =
   ## Asynchronously verifies ``request`` credentials and returns the identity,
@@ -205,6 +251,19 @@ proc authenticate*(
 
   nil
 
+proc authenticate*(
+    request: Request, options: AuthOptions
+): Future[AuthIdentity] {.async: (raises: [CatchableError]).} =
+  ## Authenticates credentials and optionally resolves the application user.
+  ##
+  ## ``userLoader`` is the plug-in point for model-backed authentication:
+  ## applications can look up ``identity.subject`` and attach safe claims.
+  ## Returning nil rejects deleted, disabled, or unknown users.
+  let identity = await authenticateCredentials(request, options)
+  if identity.isNil or options.userLoader.isNil:
+    return identity
+  return await options.userLoader(request, identity)
+
 proc wwwAuthenticate*(options: AuthOptions): string =
   ## Builds the ``WWW-Authenticate`` challenge for enabled schemes.
   ##
@@ -252,6 +311,7 @@ proc authMiddleware(options: AuthOptions): Middleware =
     var clean = request
     clean.headers.del(AuthSubjectHeader)
     clean.headers.del(AuthSchemeHeader)
+    clean.headers.del(AuthClaimsHeader)
     if isPreflight(clean) or
         not isProtected(clean.path, options.includePaths, options.excludePaths):
       return await next(clean)
@@ -261,6 +321,8 @@ proc authMiddleware(options: AuthOptions): Middleware =
       return unauthorized(missing, options)
     clean.headers[AuthSubjectHeader] = identity.subject
     clean.headers[AuthSchemeHeader] = $identity.scheme
+    if identity.claims.kind == JObject:
+      clean.headers[AuthClaimsHeader] = base64UrlEncode($identity.claims)
     return await next(clean)
 
 proc contributeAuth(document: var JsonNode) =

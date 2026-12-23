@@ -3,6 +3,27 @@ import std/[assertions, json, strutils, tables]
 import fastnim
 import fastnim/plugins/inertia
 
+block resolvesV3PropsWithoutExistingMetadata:
+  let response = waitFor inertiaAsync(
+    initRequest(HttpMethod.Get, "/props"), "Props",
+    @[
+      inertiaProp("always", %"visible", InertiaPropMode.Always),
+      inertiaProp("optional", %"hidden", InertiaPropMode.Optional),
+      inertiaProp("merged", %*[1, 2], InertiaPropMode.Merge),
+      inertiaProp("prepended", %*[3], InertiaPropMode.Prepend),
+      inertiaProp("deep", %*{"value": 4}, InertiaPropMode.DeepMerge),
+      inertiaProp("deferred", %"later", InertiaPropMode.Deferred),
+      inertiaProp("once", %"cached", InertiaPropMode.Once),
+    ],
+  )
+  let page = parseJson(response.body)
+  doAssert page["props"]["always"].getStr() == "visible"
+  doAssert "optional" notin page["props"]
+  doAssert "deferred" notin page["props"]
+  doAssert page["_fastnimMetadata"]["mergeProps"] == %*["merged"]
+  doAssertRaises ValueError:
+    discard inertiaProp("invalid", %1, InertiaPropMode.Deferred, group = "")
+
 proc inertiaHeaders(version = ""): Headers =
   result = initTable[string, string]()
   result["x-inertia"] = "true"

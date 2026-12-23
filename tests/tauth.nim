@@ -231,6 +231,41 @@ block jwtMiddlewareAcceptsBearerJwt:
   doAssert response.body == "{\"user\":\"ada\",\"scheme\":\"jwt\"}"
   doAssert app.handleSync(initRequest(HttpMethod.Get, "/me")).status == 401
 
+block userLoaderResolvesApplicationUser:
+  let secret = "loader-secret-please-rotate"
+  let loader: AuthUserLoader = proc(
+      request: Request, identity: AuthIdentity
+  ): Future[AuthIdentity] {.closure, async: (raises: [CatchableError]).} =
+    discard request
+    if identity.subject != "ada":
+      return nil
+    identity.claims["role"] = %"reader"
+    identity
+  let options = initAuthOptions(
+    schemes = {AuthScheme.Jwt}, jwtSecrets = @[secret], userLoader = loader
+  )
+  let accepted = waitFor authenticate(
+    initRequest(HttpMethod.Get, "/me", bearerHeaders(issueJwtHs256("ada", secret))),
+    options,
+  )
+  doAssert not accepted.isNil
+  doAssert accepted.claims["role"].getStr() == "reader"
+  let rejected = waitFor authenticate(
+    initRequest(HttpMethod.Get, "/me", bearerHeaders(issueJwtHs256("disabled", secret))),
+    options,
+  )
+  doAssert rejected.isNil
+
+  let app = initFastNim(logs = false)
+  app.installPlugin(authPlugin(options))
+  app.get("/me"):
+    json(%*{"role": request.authClaims()["role"]})
+  let response = app.handleSync(
+    initRequest(HttpMethod.Get, "/me", bearerHeaders(issueJwtHs256("ada", secret)))
+  )
+  doAssert response.status == 200
+  doAssert response.body == "{\"role\":\"reader\"}"
+
 block sessionLoginRoundTrip:
   let store = newSessionStore()
   doAssert waitFor(sessionCount(store)) == 0

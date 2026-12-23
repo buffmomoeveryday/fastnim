@@ -27,7 +27,7 @@ type
   InertiaRootTemplate* = proc(pageJson: string): string {.closure.}
     ## Renders the initial HTML document around script-safe page JSON.
   InertiaSharedPropsProc* = proc(request: Request): JsonNode {.
-    closure, raises: [CatchableError]
+    closure, gcsafe, raises: [CatchableError]
   .} ## Produces shared page props for one request.
   InertiaPropResolver* = proc(request: Request): Future[JsonNode] {.
     closure, async: (raises: [CatchableError])
@@ -228,9 +228,9 @@ proc filterProp(
     result.included = result.value.len > 0 or
       (value.len == 0 and (not hasOnly or pathSelected(path, only, true)))
     return
-  if value.kind == JArray:
+  if not value.isNil and value.kind == JArray:
     result.value = newJArray()
-    for index, child in value:
+    for index, child in value.elems:
       let filtered = filterProp(
         child, path & "." & $index, only, excluded, hasOnly, false
       )
@@ -247,23 +247,23 @@ proc filterProp(
     result.value = value.copy()
 
 proc namesFromJson(value: JsonNode): seq[string] =
-  if value.kind == JArray:
+  if not value.isNil and value.kind == JArray:
     for item in value:
       if item.kind == JString:
         result.add(item.getStr())
 
 proc deferredNames(metadata: JsonNode): seq[string] =
   let groups = metadata.getOrDefault("deferredProps")
-  if groups.kind == JObject:
+  if not groups.isNil and groups.kind == JObject:
     for _, keys in groups:
       result.add(namesFromJson(keys))
 
 proc oncePropNames(metadata: JsonNode): Table[string, string] =
   result = initTable[string, string]()
   let entries = metadata.getOrDefault("onceProps")
-  if entries.kind == JObject:
+  if not entries.isNil and entries.kind == JObject:
     for key, entry in entries:
-      if entry.kind == JObject and entry.getOrDefault("prop").kind == JString:
+      if entry.kind == JObject and entry.hasKey("prop") and entry["prop"].kind == JString:
         result[key] = entry["prop"].getStr()
 
 proc requestedProps(
@@ -346,7 +346,7 @@ proc inertiaProp*(
   inertiaProp(name, resolver, mode, group, onceKey, expiresAt)
 
 proc appendUnique(target: var JsonNode, value: string) =
-  if target.kind != JArray:
+  if target.isNil or target.kind != JArray:
     target = newJArray()
   for item in target:
     if item.kind == JString and item.getStr() == value:
@@ -355,26 +355,31 @@ proc appendUnique(target: var JsonNode, value: string) =
 
 proc addDeferred(metadata: var JsonNode, group, name: string) =
   var groups = metadata.getOrDefault("deferredProps")
-  if groups.kind != JObject:
+  if groups.isNil or groups.kind != JObject:
     groups = newJObject()
   var names = groups.getOrDefault(group)
   names.appendUnique(name)
   groups[group] = names
   metadata["deferredProps"] = groups
 
+proc addMetadataProp(metadata: var JsonNode, key, name: string) =
+  var entries = metadata.getOrDefault(key)
+  entries.appendUnique(name)
+  metadata[key] = entries
+
 proc addOnce(metadata: var JsonNode, prop: InertiaProp) =
   var entries = metadata.getOrDefault("onceProps")
-  if entries.kind != JObject:
+  if entries.isNil or entries.kind != JObject:
     entries = newJObject()
   let expiry =
     if prop.expiresAt < 0: newJNull() else: newJFloat(prop.expiresAt)
   entries[prop.onceKey] = %*{"prop": prop.name, "expiresAt": expiry}
   metadata["onceProps"] = entries
 
-proc inertiaAsync*(
+proc resolveInertiaProps(
     request: Request,
     component: string,
-    props: openArray[InertiaProp],
+    props: seq[InertiaProp],
     status = 200,
     metadata = newJObject(),
 ): Future[Response] {.async: (raises: [CatchableError]).} =
@@ -395,17 +400,17 @@ proc inertiaAsync*(
     candidates[prop.name] = newJNull()
     case prop.mode
     of InertiaPropMode.Always:
-      pageMetadata["alwaysProps"].appendUnique(prop.name)
+      pageMetadata.addMetadataProp("alwaysProps", prop.name)
     of InertiaPropMode.Optional:
-      pageMetadata["optionalProps"].appendUnique(prop.name)
+      pageMetadata.addMetadataProp("optionalProps", prop.name)
     of InertiaPropMode.Deferred:
       pageMetadata.addDeferred(prop.group, prop.name)
     of InertiaPropMode.Merge:
-      pageMetadata["mergeProps"].appendUnique(prop.name)
+      pageMetadata.addMetadataProp("mergeProps", prop.name)
     of InertiaPropMode.Prepend:
-      pageMetadata["prependProps"].appendUnique(prop.name)
+      pageMetadata.addMetadataProp("prependProps", prop.name)
     of InertiaPropMode.DeepMerge:
-      pageMetadata["deepMergeProps"].appendUnique(prop.name)
+      pageMetadata.addMetadataProp("deepMergeProps", prop.name)
     of InertiaPropMode.Once:
       pageMetadata.addOnce(prop)
     of InertiaPropMode.Regular:
@@ -426,6 +431,16 @@ proc inertiaAsync*(
   if rescued.len > 0:
     pageMetadata["rescuedProps"] = rescued
   return inertia(component, resolved, status, pageMetadata)
+
+proc inertiaAsync*(
+    request: Request,
+    component: string,
+    props: openArray[InertiaProp],
+    status = 200,
+    metadata = newJObject(),
+): Future[Response] {.raises: [].} =
+  ## Resolves v3 props asynchronously, copying the input array before yielding.
+  resolveInertiaProps(request, component, @props, status, metadata)
 
 proc normalizeErrorBag(request: Request, props: var JsonNode) =
   if "errors" notin props or props["errors"].kind != JObject:
@@ -472,7 +487,7 @@ proc pageJson(request: Request, response: Response, options: InertiaOptions): Js
   let routePage = parseJson(response.body)
   var metadata = options.pageMetadata.copy()
   let routeMetadata = routePage.getOrDefault("_fastnimMetadata")
-  if routeMetadata.kind == JObject:
+  if not routeMetadata.isNil and routeMetadata.kind == JObject:
     for key, value in routeMetadata:
       metadata[key] = value.copy()
   let requested = requestedProps(
@@ -489,7 +504,7 @@ proc pageJson(request: Request, response: Response, options: InertiaOptions): Js
     "url": requestUrl(request),
     "version": options.version,
   }
-  let internal = {"alwaysProps", "optionalProps"}
+  let internal = ["alwaysProps", "optionalProps"]
   for key, value in metadata:
     if key notin internal and (key != "deferredProps" or not requested.isPartial):
       result[key] = value.copy()
@@ -499,17 +514,17 @@ proc pageJson(request: Request, response: Response, options: InertiaOptions): Js
 proc applyScrollIntent(page: var JsonNode, request: Request) =
   let intent = request.header("x-inertia-infinite-scroll-merge-intent").toLowerAscii()
   if intent notin ["append", "prepend"] or
-      page.getOrDefault("scrollProps").kind != JObject:
+      not page.hasKey("scrollProps") or page["scrollProps"].kind != JObject:
     return
   let destination =
     if intent == "prepend": "prependProps"
     else: "mergeProps"
   let other = if destination == "prependProps": "mergeProps" else: "prependProps"
   var target = page.getOrDefault(destination)
-  if target.kind != JArray:
+  if target.isNil or target.kind != JArray:
     target = newJArray()
   var source = page.getOrDefault(other)
-  if source.kind != JArray:
+  if source.isNil or source.kind != JArray:
     source = newJArray()
   for scrollPath, _ in page["scrollProps"]:
     let mergePath = scrollPath & ".data"
@@ -567,7 +582,7 @@ proc mergeSharedProps(response: var Response, sharedProps: JsonNode) =
   var mergedPage = routePage
   mergedPage["props"] = props
   var metadata = mergedPage.getOrDefault("_fastnimMetadata")
-  if metadata.kind != JObject:
+  if metadata.isNil or metadata.kind != JObject:
     metadata = newJObject()
   var sharedNames = namesFromJson(metadata.getOrDefault("sharedProps"))
   for name, _ in sharedProps:
@@ -616,7 +631,7 @@ proc inertiaMiddleware(options: InertiaOptions): Middleware =
   ): Future[Response] {.async: (raises: [CatchableError]).} =
     let isInertia = request.isInertiaRequest()
     let clientVersion = request.header(InertiaVersionHeader)
-    if isInertia and request.method == HttpMethod.Get and
+    if isInertia and request.method == HttpMethod.Get and clientVersion.len > 0 and
         clientVersion != options.version:
       result = inertiaLocation(requestUrl(request))
       result.setHeader(InertiaVersionHeader, options.version)
@@ -624,7 +639,7 @@ proc inertiaMiddleware(options: InertiaOptions): Middleware =
 
     result = await next(request)
     let redirectTarget = result.headers.getOrDefault("location")
-    if isInertia and result.status in {301, 302, 303, 307, 308} and
+    if isInertia and result.status in [301, 302, 303, 307, 308] and
         '#' in redirectTarget and
         request.header(InertiaPurposeHeader).toLowerAscii() != "prefetch":
       result.status = 409
@@ -635,7 +650,7 @@ proc inertiaMiddleware(options: InertiaOptions): Middleware =
       return
 
     if isInertia and request.method in {
-        HttpMethod.Put, HttpMethod.Patch, HttpMethod.Delete, HttpMethod.Query
+        HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch, HttpMethod.Delete, HttpMethod.Query
       } and result.status == 302:
       result.status = 303
 
@@ -643,7 +658,9 @@ proc inertiaMiddleware(options: InertiaOptions): Middleware =
       return
 
     result.headers.del("x-fastnim-inertia-page")
-    let page = pageJson(request, result, options)
+    var page: JsonNode
+    {.cast(gcsafe), cast(raises: [CatchableError]).}:
+      page = pageJson(request, result, options)
     if isInertia:
       result.body = $page
       result.setHeader("content-type", "application/json; charset=utf-8")
@@ -657,7 +674,8 @@ proc inertiaMiddleware(options: InertiaOptions): Middleware =
       else:
         try:
           let rendered = await options.ssrRenderer($page)
-          result.body = options.ssrRootTemplate(rendered.head, rendered.body)
+          {.cast(gcsafe), cast(raises: [CatchableError]).}:
+            result.body = options.ssrRootTemplate(rendered.head, rendered.body)
         except CatchableError:
           {.cast(gcsafe), cast(raises: [CatchableError]).}:
             result.body = options.rootTemplate(safePageJson)
